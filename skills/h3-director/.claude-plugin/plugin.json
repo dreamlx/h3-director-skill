@@ -1,0 +1,7 @@
+{
+  "name": "h3-director",
+  "version": "0.4.3",
+  "description": "Evidence-driven MiniMax-H3 Director CLI skill for ai4all Studio.",
+  "license": "MIT",
+  "repository": "https://github.com/dreamlx/h3-director-skill"
+}

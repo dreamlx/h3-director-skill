@@ -1,0 +1,283 @@
+schema: "camera-framing-catalog/v1"
+catalog_version: "1.0.0"
+language: "zh-CN"
+
+svg_primitive_contract:
+  canvas:
+    width: 320
+    height: 180
+    viewBox: "0 0 320 180"
+  allowed_types:
+    - "rect"
+    - "ellipse"
+    - "line"
+    - "polyline"
+    - "polygon"
+
+h3_ir_camera_contract:
+  camera_template_en: >-
+    Camera: {shot_size_en} at {angle_en}, {lens_mm}mm, {camera_height_en};
+    {movement_en}. Keep {subject_coverage_en} readable from the first frame through the end state.
+
+catalog:
+  - id: "ews"
+    category_zh: "远景与全身"
+    name_zh: "大远景"
+    plain_name_zh: "把人放进大环境里"
+    emotional_use_zh: "孤独、命运感、交代空间关系"
+    lens_mm: 24
+    shot_size_en: "extreme wide shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: extreme wide shot, eye-level frontal angle, 24mm, locked and distant; preserve the full environment around the small figure."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D9E2E8"}}
+      - {type: "polyline", attrs: {points: "12,145 80,102 150,130 222,86 308,120", fill: "none", stroke: "#73828A", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 72, rx: 8, ry: 9, fill: "#4C5258"}}
+      - {type: "rect", attrs: {x: 153, y: 82, width: 14, height: 42, fill: "#4C5258"}}
+      - {type: "line", attrs: {x1: 30, y1: 150, x2: 112, y2: 112, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "ws"
+    category_zh: "远景与全身"
+    name_zh: "远景"
+    plain_name_zh: "看清人和他所在的地方"
+    emotional_use_zh: "疏离、观察、人物与空间的拉扯"
+    lens_mm: 28
+    shot_size_en: "wide shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: wide shot, eye-level frontal angle, 28mm, restrained locked frame; keep the full body and immediate location visible."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#E7E0D2"}}
+      - {type: "line", attrs: {x1: 22, y1: 138, x2: 298, y2: 138, stroke: "#7B746B", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 50, rx: 11, ry: 12, fill: "#4B5054"}}
+      - {type: "rect", attrs: {x: 145, y: 63, width: 30, height: 55, fill: "#4B5054"}}
+      - {type: "line", attrs: {x1: 135, y1: 147, x2: 160, y2: 70, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "fs"
+    category_zh: "远景与全身"
+    name_zh: "全身"
+    plain_name_zh: "从头到鞋都看见"
+    emotional_use_zh: "行动、姿态、服装和道具的完整交代"
+    lens_mm: 35
+    shot_size_en: "full shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: full shot, eye-level frontal angle, 35mm, steady frame with a clean foot line; keep the whole body and prop readable."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#DED9D0"}}
+      - {type: "line", attrs: {x1: 25, y1: 155, x2: 295, y2: 155, stroke: "#766F66", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 37, rx: 13, ry: 14, fill: "#454B50"}}
+      - {type: "rect", attrs: {x: 141, y: 52, width: 38, height: 65, fill: "#454B50"}}
+      - {type: "line", attrs: {x1: 141, y1: 112, x2: 136, y2: 155, stroke: "#454B50", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 179, y1: 112, x2: 184, y2: 155, stroke: "#454B50", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 95, y1: 151, x2: 141, y2: 90, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "mws"
+    category_zh: "远景与全身"
+    name_zh: "中全景"
+    plain_name_zh: "人物和膝下动作一起看"
+    emotional_use_zh: "站位、走近、退后和轻微肢体动作"
+    lens_mm: 40
+    shot_size_en: "medium wide shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: medium wide shot, eye-level frontal angle, 40mm, stable with room for one short step; keep the subject below the knees and the nearest environment readable."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#E5D6C9"}}
+      - {type: "line", attrs: {x1: 20, y1: 143, x2: 300, y2: 143, stroke: "#7D6A61", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 38, rx: 13, ry: 14, fill: "#4A4A4B"}}
+      - {type: "rect", attrs: {x: 140, y: 53, width: 40, height: 60, fill: "#4A4A4B"}}
+      - {type: "line", attrs: {x1: 140, y1: 109, x2: 143, y2: 143, stroke: "#4A4A4B", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 180, y1: 109, x2: 177, y2: 143, stroke: "#4A4A4B", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 72, y1: 150, x2: 140, y2: 98, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "ms"
+    category_zh: "对白与特写"
+    name_zh: "中景"
+    plain_name_zh: "看到腰部和手的戏"
+    emotional_use_zh: "对白、关系、手势和道具交代"
+    lens_mm: 50
+    shot_size_en: "medium shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: medium shot, eye-level frontal angle, 50mm, calm locked frame or very small push-in; keep the head, torso, hands, and waist-level prop readable."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D8D9D4"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 38, rx: 15, ry: 16, fill: "#464D53"}}
+      - {type: "rect", attrs: {x: 133, y: 55, width: 54, height: 68, fill: "#464D53"}}
+      - {type: "line", attrs: {x1: 133, y1: 77, x2: 105, y2: 112, stroke: "#464D53", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 187, y1: 77, x2: 215, y2: 112, stroke: "#464D53", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 60, y1: 150, x2: 110, y2: 111, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "mcu"
+    category_zh: "对白与特写"
+    name_zh: "中近景"
+    plain_name_zh: "看脸、肩膀和手臂"
+    emotional_use_zh: "克制情绪、试探、说话时的眼神和手势"
+    lens_mm: 65
+    shot_size_en: "medium close-up"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: medium close-up, eye-level frontal angle, 65mm, restrained slow push-in; keep the face, shoulders, and relevant forearms stable in frame."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D7D9E1"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 46, rx: 21, ry: 23, fill: "#454B58"}}
+      - {type: "rect", attrs: {x: 118, y: 68, width: 84, height: 65, fill: "#454B58"}}
+      - {type: "line", attrs: {x1: 118, y1: 83, x2: 82, y2: 130, stroke: "#454B58", stroke_width: 10}}
+      - {type: "line", attrs: {x1: 202, y1: 83, x2: 238, y2: 130, stroke: "#454B58", stroke_width: 10}}
+      - {type: "line", attrs: {x1: 37, y1: 151, x2: 86, y2: 122, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "cu"
+    category_zh: "对白与特写"
+    name_zh: "近景"
+    plain_name_zh: "把脸和反应放大"
+    emotional_use_zh: "秘密、压迫、微表情和台词落点"
+    lens_mm: 85
+    shot_size_en: "close-up"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: close-up, eye-level frontal angle, 85mm, near-static with a barely perceptible push-in; prioritize the face, neck, and upper shoulders."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D9D1D0"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 58, rx: 34, ry: 38, fill: "#4C3F43"}}
+      - {type: "rect", attrs: {x: 104, y: 94, width: 112, height: 52, fill: "#4C3F43"}}
+      - {type: "line", attrs: {x1: 38, y1: 150, x2: 114, y2: 103, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "ecu"
+    category_zh: "对白与特写"
+    name_zh: "大特写"
+    plain_name_zh: "只留下最关键的细节"
+    emotional_use_zh: "恐惧、决断、眼神、手指或关键物件"
+    lens_mm: 100
+    shot_size_en: "extreme close-up"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: extreme close-up, eye-level alignment with the selected detail, 100mm, locked with no reframing; show only the chosen face, hand, or prop detail."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#CEC6C1"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 87, rx: 73, ry: 55, fill: "#4A4140"}}
+      - {type: "ellipse", attrs: {cx: 137, cy: 80, rx: 7, ry: 5, fill: "#E5D5C7"}}
+      - {type: "ellipse", attrs: {cx: 184, cy: 80, rx: 7, ry: 5, fill: "#E5D5C7"}}
+      - {type: "line", attrs: {x1: 25, y1: 150, x2: 95, y2: 109, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "two_ms"
+    category_zh: "关系与视角"
+    name_zh: "双人中景"
+    plain_name_zh: "把两个人的关系放在同一画面"
+    emotional_use_zh: "谈判、对峙、距离和互相试探"
+    lens_mm: 50
+    shot_size_en: "medium two-shot"
+    angle_en: "eye-level frontal angle"
+    camera_directive_en: "Camera: medium two-shot, eye-level frontal angle, 50mm, locked; assign one subject screen-left and the other screen-right, keeping both faces, hands, and the space between them readable."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D6DCE0"}}
+      - {type: "ellipse", attrs: {cx: 105, cy: 47, rx: 16, ry: 17, fill: "#485057"}}
+      - {type: "rect", attrs: {x: 77, y: 66, width: 56, height: 58, fill: "#485057"}}
+      - {type: "ellipse", attrs: {cx: 215, cy: 47, rx: 16, ry: 17, fill: "#6B5051"}}
+      - {type: "rect", attrs: {x: 187, y: 66, width: 56, height: 58, fill: "#6B5051"}}
+      - {type: "line", attrs: {x1: 45, y1: 151, x2: 105, y2: 101, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "ots_ms"
+    category_zh: "关系与视角"
+    name_zh: "过肩中景"
+    plain_name_zh: "从一个人的肩后看另一个人"
+    emotional_use_zh: "主观压迫、秘密谈话、关系中的观察者位置"
+    lens_mm: 65
+    shot_size_en: "over-the-shoulder medium shot"
+    angle_en: "eye-level angle from the foreground subject's shoulder"
+    camera_directive_en: "Camera: over-the-shoulder medium shot, eye-level from the foreground subject's shoulder, 65mm, stable; keep the background subject's face readable behind a soft foreground shoulder."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D2D8D5"}}
+      - {type: "ellipse", attrs: {cx: 211, cy: 48, rx: 20, ry: 21, fill: "#4D5250"}}
+      - {type: "rect", attrs: {x: 168, y: 68, width: 86, height: 65, fill: "#4D5250"}}
+      - {type: "ellipse", attrs: {cx: 55, cy: 121, rx: 55, ry: 45, fill: "#6E7472"}}
+      - {type: "line", attrs: {x1: 35, y1: 151, x2: 166, y2: 91, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "high_angle_ms"
+    category_zh: "高低与倾斜"
+    name_zh: "高机位中景"
+    plain_name_zh: "从上方看人物的处境"
+    emotional_use_zh: "脆弱、被审视、困在空间里"
+    lens_mm: 50
+    shot_size_en: "medium shot from a high angle"
+    angle_en: "high angle looking down approximately 20 degrees"
+    camera_directive_en: "Camera: medium shot from a high angle looking down approximately 20 degrees, 50mm, controlled locked frame; show the subject's head, torso, and a small readable floor plane."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#CFCBC2"}}
+      - {type: "polyline", attrs: {points: "0,180 75,95 160,130 245,95 320,180", fill: "#BEB9AD", stroke: "#888277", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 60, rx: 20, ry: 16, fill: "#4D5052"}}
+      - {type: "rect", attrs: {x: 122, y: 75, width: 76, height: 48, fill: "#4D5052"}}
+      - {type: "line", attrs: {x1: 40, y1: 150, x2: 125, y2: 105, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "low_angle_ms"
+    category_zh: "高低与倾斜"
+    name_zh: "低机位中景"
+    plain_name_zh: "从下方看人物的压迫感"
+    emotional_use_zh: "权力、威胁、胜势和不安"
+    lens_mm: 40
+    shot_size_en: "medium shot from a low angle"
+    angle_en: "low angle looking up approximately 15 degrees"
+    camera_directive_en: "Camera: medium shot from a low angle looking up approximately 15 degrees, 40mm, firm locked frame; keep the face and upper body dominant while the lower edge anchors near the belt line."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#CAD4DF"}}
+      - {type: "polyline", attrs: {points: "0,145 80,118 160,132 240,118 320,145", fill: "none", stroke: "#7C8794", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 38, rx: 22, ry: 25, fill: "#3E4650"}}
+      - {type: "rect", attrs: {x: 115, y: 63, width: 90, height: 75, fill: "#3E4650"}}
+      - {type: "line", attrs: {x1: 35, y1: 151, x2: 114, y2: 112, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "top_down"
+    category_zh: "高低与倾斜"
+    name_zh: "顶拍全景"
+    plain_name_zh: "把路线和空间形状看清"
+    emotional_use_zh: "迷失、布局、孤立和行动轨迹"
+    lens_mm: 24
+    shot_size_en: "top-down wide shot"
+    angle_en: "near-overhead angle"
+    camera_directive_en: "Camera: top-down wide shot, near-overhead angle, 24mm, locked; show the full figure on a readable floor plane with the nearby path and objects."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D9D0C2"}}
+      - {type: "polyline", attrs: {points: "20,30 150,30 150,150 300,150", fill: "none", stroke: "#8A8177", stroke_width: 3}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 62, rx: 17, ry: 12, fill: "#51504C"}}
+      - {type: "rect", attrs: {x: 144, y: 76, width: 32, height: 52, fill: "#51504C"}}
+      - {type: "line", attrs: {x1: 38, y1: 151, x2: 143, y2: 96, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "profile_ms"
+    category_zh: "关系与视角"
+    name_zh: "侧面中景"
+    plain_name_zh: "让轮廓和朝向说话"
+    emotional_use_zh: "等待、冷淡、方向感和人物之间的距离"
+    lens_mm: 50
+    shot_size_en: "medium profile shot"
+    angle_en: "90-degree side profile"
+    camera_directive_en: "Camera: medium profile shot, 90-degree side profile, 50mm, locked; keep the nose, torso, shoulder line, and near hand aligned to the specified screen direction."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D8D5DB"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 43, rx: 15, ry: 19, fill: "#4B4E59"}}
+      - {type: "polygon", attrs: {points: "170,42 188,48 170,53", fill: "#4B4E59"}}
+      - {type: "rect", attrs: {x: 145, y: 62, width: 30, height: 68, fill: "#4B4E59"}}
+      - {type: "line", attrs: {x1: 146, y1: 78, x2: 115, y2: 113, stroke: "#4B4E59", stroke_width: 8}}
+      - {type: "line", attrs: {x1: 42, y1: 150, x2: 116, y2: 111, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "pov_mcu"
+    category_zh: "关系与视角"
+    name_zh: "主观中近景"
+    plain_name_zh: "让观众站到人物眼前"
+    emotional_use_zh: "亲密、质问、被看见和即时反应"
+    lens_mm: 50
+    shot_size_en: "point-of-view medium close-up"
+    angle_en: "subject-facing angle from the viewer's position"
+    camera_directive_en: "Camera: point-of-view medium close-up, subject-facing angle from the viewer's position, 50mm, steady at human eye height; keep the other subject's face and upper chest addressing the viewer."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D4DBD8"}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 46, rx: 23, ry: 25, fill: "#485451"}}
+      - {type: "rect", attrs: {x: 112, y: 70, width: 96, height: 64, fill: "#485451"}}
+      - {type: "line", attrs: {x1: 35, y1: 151, x2: 112, y2: 102, stroke: "#B24C3D", stroke_width: 3}}
+
+  - id: "dutch_ms"
+    category_zh: "高低与倾斜"
+    name_zh: "倾斜中景"
+    plain_name_zh: "让画面有不稳定的斜度"
+    emotional_use_zh: "失衡、危险、醉意和关系将要翻转"
+    lens_mm: 50
+    shot_size_en: "medium shot with a restrained Dutch tilt"
+    angle_en: "eye-level angle rotated 8 degrees clockwise or counterclockwise"
+    camera_directive_en: "Camera: medium shot with a restrained Dutch tilt, eye-level angle rotated 8 degrees as specified, 50mm, locked; keep the head, torso, and tilted architecture readable."
+    svg_elements:
+      - {type: "rect", attrs: {x: 0, y: 0, width: 320, height: 180, fill: "#D5D8E0"}}
+      - {type: "line", attrs: {x1: 15, y1: 155, x2: 305, y2: 116, stroke: "#7E8492", stroke_width: 2}}
+      - {type: "ellipse", attrs: {cx: 160, cy: 43, rx: 17, ry: 19, fill: "#4A4E5A"}}
+      - {type: "rect", attrs: {x: 132, y: 63, width: 56, height: 68, fill: "#4A4E5A"}}
+      - {type: "line", attrs: {x1: 34, y1: 151, x2: 132, y2: 104, stroke: "#B24C3D", stroke_width: 3}}

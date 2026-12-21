@@ -1,0 +1,665 @@
+"""CLI commands for diagnostics, auditing, catalogs, blueprint import, and status."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from agent_kit.blueprint import (
+    audit_blueprint,
+    load_blueprint_file,
+    query_local_lexicon,
+    run_director_static_audit,
+)
+from agent_kit.client import StudioClientError
+from agent_kit.media_tools import check_ffmpeg_capabilities
+
+from . import common
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    ff = check_ffmpeg_capabilities()
+    has_key = bool(os.environ.get("STUDIO_API_KEY", "").strip())
+    result: dict[str, Any] = {
+        "base_url": args.base_url,
+        "has_studio_api_key": has_key,
+        "ffmpeg": ff,
+        "server": None,
+        "auth_check": None,
+        "warnings": [],
+    }
+    if not ff["ffmpeg"] or not ff["ffprobe"]:
+        result["warnings"].append("ffmpeg/ffprobe missing on PATH; inspection and export burn-in will fail.")
+    if not ff["filters"].get("subtitles"):
+        result["warnings"].append(
+            "FFmpeg 'subtitles' filter (libass) unavailable; SRT export and --soft-subtitles work, "
+            "or install Homebrew 'brew install ffmpeg-full' on macOS (auto-detected) for hard burn-in."
+        )
+    if not ff["cjk_font"]:
+        result["warnings"].append("No common CJK font detected; pass --font when burning Chinese subtitles.")
+
+    with common.make_client(args) as client:
+        health = client.health()
+        cfg = client.config()
+        result["server"] = {
+            "health": health,
+            "duration_sec": (cfg.get("official_limits") or {}).get("duration_sec"),
+            "dialogue_rate_limits": cfg.get("dialogue_rate_limits"),
+            "pricing_usd": (cfg.get("project_policy") or {}).get("pricing_usd"),
+        }
+        if health.get("has_server_h3_key"):
+            result["warnings"].append("Server has_server_h3_key=true (production redline expects false / BYOK).")
+        if has_key:
+            projects = client.list_projects()
+            presets = client.list_style_presets()
+            custom_count = sum(1 for p in presets if p.get("is_custom"))
+            result["auth_check"] = {
+                "studio_tenant_ok": True,
+                "project_count": len(projects),
+                "custom_style_count": custom_count,
+                "note": "Tenant access verified; upstream H3 billing key validity is only verified during generation.",
+            }
+        else:
+            result["auth_check"] = {"studio_tenant_ok": False, "note": "Set STUDIO_API_KEY to verify tenant access."}
+
+    lines = [
+        f"Studio: {args.base_url} (ok={bool(result['server'])})",
+        f"FFmpeg: ffmpeg={ff['ffmpeg']} ffprobe={ff['ffprobe']} path={ff.get('ffmpeg_path') or 'none'} source={ff.get('source') or 'none'} filters={ff['filters']} cjk_font={ff['cjk_font'] or 'none'}",
+        f"Auth: {result['auth_check']}",
+    ]
+    for w in result["warnings"]:
+        lines.append(f"WARN: {w}")
+    common._emit(result, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_audit_plan(args: argparse.Namespace) -> int:
+    target = args.target
+    p = Path(target)
+    server_cfg: dict[str, Any] | None = None
+    if p.is_file():
+        plan, fmt = load_blueprint_file(p)
+        ratio = args.ratio
+        if not args.offline:
+            try:
+                with common.make_client(args) as client:
+                    server_cfg = client.config()
+            except Exception:
+                server_cfg = None
+    else:
+        with common.make_client(args) as client:
+            server_cfg = client.config()
+            proj = client.get_project(target)
+        assets_by_id = {a["id"]: a for a in (proj.get("assets") or [])}
+        plan = {
+            "project_title": proj["title"],
+            "intent_spec": proj.get("intent_spec") or {},
+            "staging_block": proj.get("staging_block"),
+            "assets": [
+                {"kind": a["kind"], "name": a["name"], "role_note": a.get("role_note", ""), "prompt_en": a.get("prompt_en", "")}
+                for a in (proj.get("assets") or [])
+                if a["kind"] in ("character", "environment", "user_ref")
+            ],
+            "shots": [
+                {
+                    **s,
+                    "asset_names": [assets_by_id[aid]["name"] for aid in (s.get("asset_ids") or []) if aid in assets_by_id],
+                }
+                for s in (proj.get("shots") or [])
+            ],
+        }
+        ratio = args.ratio or proj.get("ratio")
+        fmt = "project"
+
+    report = audit_blueprint(
+        plan,
+        server_config=server_cfg,
+        target_sec=args.target_sec,
+        tolerance_sec=args.tolerance,
+        tier=args.tier,
+        ratio=ratio,
+        allow_user_ref=(fmt == "project"),
+    )
+    report["format"] = fmt
+    if fmt == "project" and not args.offline:
+        with common.make_client(args) as client:
+            director_audit = client.get_storyboard_audit(target)["static_audit"]
+    else:
+        director_audit = run_director_static_audit(plan)
+    report["director_audit"] = director_audit
+
+    export_ctx_arg = getattr(args, "export_critic_context", None)
+    if export_ctx_arg is not None:
+        if fmt == "project" and not args.offline:
+            with common.make_client(args) as client:
+                ctx_payload = client.get_critic_context(target)
+        else:
+            query_blob = " ".join(
+                str(s.get("story_beat_zh") or "") for s in (plan.get("shots") or [])[:6]
+            )
+            ctx_payload = {
+                "format": fmt,
+                "project_title": plan.get("project_title") or "",
+                "intent_spec": plan.get("intent_spec"),
+                "staging_block": plan.get("staging_block"),
+                "assets": plan.get("assets") or [],
+                "shots": plan.get("shots") or [],
+                "static_audit": report,
+                "director_audit": director_audit,
+                "matched_lexicon_motifs": query_local_lexicon(query_blob, limit=6)["motifs"],
+            }
+        if export_ctx_arg and export_ctx_arg != "-":
+            out_ctx = Path(export_ctx_arg)
+            out_ctx.parent.mkdir(parents=True, exist_ok=True)
+            out_ctx.write_text(json.dumps(ctx_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            common._emit(
+                {"ok": True, "critic_context_path": str(out_ctx), "shot_count": len(plan.get("shots") or [])},
+                as_json=args.json,
+                text=f"Exported critic context ($0) to {out_ctx}.",
+            )
+            return 0
+        print(json.dumps(ctx_payload, ensure_ascii=False, indent=2))
+        return 0
+
+    critic_res = None
+    if getattr(args, "critic", False):
+        if fmt != "project":
+            raise StudioClientError("--critic requires a Studio project_id (for local blueprints, use --export-critic-context).")
+        with common.make_client(args) as client:
+            critic_res = client.run_project_critic(target)
+        report["critic"] = critic_res.get("critic_report")
+
+    s = report["summary"]
+    lines = [
+        f"Audit ({fmt}): ok={report['ok']} | shots={s['included_count']}/{s['shot_count']} | raw={s['raw_total_sec']}s cut={s['cut_total_sec']}s",
+        f"Est cost ({s['pricing_source']}): draft_480P=${s['estimated_draft_480p_usd']} final_768P=${s['estimated_final_768p_usd']} selected({s['selected_tier']})=${s['estimated_selected_tier_usd']}",
+    ]
+    for err in report["hard_errors"]:
+        lines.append(f"ERROR: {err}")
+    for w in report["warnings"]:
+        lines.append(f"WARN: {w}")
+    for di in director_audit.get("issues") or []:
+        lines.append(f"DIRECTOR [{di['severity']}]: {di['summary_zh']}")
+    if critic_res and critic_res.get("critic_report"):
+        cr = critic_res["critic_report"]
+        lines.append(
+            f"CRITIC: score={cr['overall_score']} verdict={cr['verdict']} — {cr['summary_zh']}"
+        )
+        for ci in cr.get("issues") or []:
+            lines.append(
+                f"  [{ci['severity']}] {ci['category']} shots={ci['shot_indices']}: {ci['summary_zh']} -> {ci['fix_suggestion_zh']}"
+            )
+    common._emit(report, as_json=args.json, text="\n".join(lines))
+    return 0 if report["ok"] else 1
+
+
+def cmd_lexicon(args: argparse.Namespace) -> int:
+    res = query_local_lexicon(
+        query=args.query or "",
+        category=args.category,
+        limit=args.limit,
+    )
+    lines = [
+        f"Director Lexicon v{res['version']} (matched {res['matched_count']}/{res['total_motifs']}):"
+    ]
+    for m in res["motifs"]:
+        lines.append(f"- [{m['category']}] {m['id']}: {m['title_zh']}")
+        lines.append(f"  shot_grammar: {m['shot_grammar']}")
+        if m.get("visual_proxies"):
+            lines.append(f"  visual_proxies: {'; '.join(m['visual_proxies'][:2])}")
+        if m.get("h3_substitutions"):
+            lines.append(f"  h3_note: {m['h3_substitutions'][0]}")
+    common._emit(res, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_framing_catalog(args: argparse.Namespace) -> int:
+    if args.online:
+        with common.make_client(args) as client:
+            catalog = client.get_framing_catalog()
+    else:
+        from studio_shared.framing_catalog import load_framing_catalog
+
+        catalog = load_framing_catalog()
+    cards = list(catalog.get("cards") or [])
+    if args.category:
+        cat_f = args.category.strip()
+        cards = [c for c in cards if str(c.get("category_zh") or "") == cat_f]
+    out = {**catalog, "cards": cards, "count": len(cards)}
+    lines = [f"Framing Catalog v{out.get('catalog_version')} ({len(cards)} cards):"]
+    for c in cards:
+        lines.append(
+            f"  - [{c['id']}] {c['name_zh']} ({c['category_zh']}, {c['lens_mm']}mm): {c['plain_name_zh']}"
+        )
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_import_plan(args: argparse.Namespace) -> int:
+    bp_path = Path(args.blueprint)
+    plan, fmt = load_blueprint_file(bp_path)
+    server_cfg: dict[str, Any] | None = None
+    with common.make_client(args) as client:
+        try:
+            server_cfg = client.config()
+        except Exception:
+            server_cfg = None
+
+        audit = audit_blueprint(
+            plan,
+            server_config=server_cfg,
+            target_sec=args.target_sec,
+            tolerance_sec=args.tolerance,
+            ratio=args.ratio,
+        )
+        # Hard structural errors are NEVER bypassable by --skip-audit
+        if not audit["ok"]:
+            common._emit(
+                {"ok": False, "hard_errors": audit["hard_errors"], "warnings": audit["warnings"]},
+                as_json=args.json,
+                text="Import aborted due to structural errors:\n" + "\n".join(f"ERROR: {e}" for e in audit["hard_errors"]),
+            )
+            return 1
+        if audit["warnings"] and not args.skip_audit and not args.json:
+            for w in audit["warnings"]:
+                print(f"WARN: {w}", file=sys.stderr)
+
+        created_shell_pid: str | None = None
+        target_pid = args.project
+        replace_mode = args.replace_mode
+        if target_pid == "new":
+            create_payload: dict[str, Any] = {
+                "title": args.title or plan.get("project_title") or "未命名短片",
+                "style_preset": args.style or "modern_cn_urban",
+                "ratio": args.ratio or "9:16",
+            }
+            created = client.create_project(create_payload)
+            target_pid = created["id"]
+            created_shell_pid = target_pid
+            replace_mode = "auto"
+
+        body: dict[str, Any] = {
+            "plan": plan,
+            "replace_mode": replace_mode,
+        }
+        if args.raw_story is not None:
+            body["raw_story"] = args.raw_story
+        if args.director_notes is not None:
+            body["director_notes"] = args.director_notes
+        if args.style is not None:
+            body["style_preset"] = args.style
+        if args.ratio is not None:
+            body["ratio"] = args.ratio
+        if args.expected_version is not None:
+            body["expected_version"] = args.expected_version
+
+        try:
+            resp = client.import_plan(target_pid, body)
+        except Exception:
+            if created_shell_pid:
+                try:
+                    shell = client.get_project(created_shell_pid)
+                    if not shell.get("shots") and not shell.get("assets") and not shell.get("runs"):
+                        client.delete_project(created_shell_pid)
+                except Exception:
+                    pass
+            raise
+
+    proj = resp["project"]
+    ledger = common.get_ledger(args)
+    ledger.record_project(proj["id"], proj["title"], str(bp_path.resolve()))
+    created_new_project = bool(created_shell_pid) or bool(resp.get("created_new_project"))
+    out = {
+        "project_id": proj["id"],
+        "title": proj["title"],
+        "created_new_project": created_new_project,
+        "style_preset": resp.get("style_preset"),
+        "style_fell_back": resp.get("style_fell_back"),
+        "import_meta": resp.get("import_meta"),
+        "source_format": fmt,
+        "audit_warnings": audit["warnings"],
+    }
+    common._emit(
+        out,
+        as_json=args.json,
+        text=f"Imported {fmt} -> project {proj['id']} ({proj['title']}), shots={resp['import_meta']['shot_count']}, assets={resp['import_meta']['asset_count']}, created_new={created_new_project}, style={resp.get('style_preset')}",
+    )
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    ledger = common.get_ledger(args)
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        reconciled = common._reconcile_ledger(ledger, proj)
+        unlocked_ops = 0
+        if getattr(args, "unlock_shot", None):
+            target_shot = common._find_shot(proj, args.unlock_shot)
+            unlocked_ops = ledger.unlock_uncertain_ops(proj["id"], target_shot["id"], reason="manual_unlock")
+        resumed: list[dict[str, Any]] = []
+        manual_required: list[dict[str, Any]] = []
+
+        if args.resume:
+            for r in proj.get("runs") or []:
+                if r["status"] in ("unknown_submit", "submitting", "queued", "running", "downloading"):
+                    if r.get("task_id"):
+                        res = client.resume_run(r["id"])
+                        resumed.append({"run_id": r["id"], "resumed": res.get("resumed"), "status": r["status"]})
+                    else:
+                        manual_required.append(
+                            {
+                                "run_id": r["id"],
+                                "shot_id": r["shot_id"],
+                                "status": r["status"],
+                                "note": "Missing upstream task_id; cannot resume automatically. Verify manually before reroll.",
+                            }
+                        )
+
+    summary = ledger.get_budget_summary(proj["id"])
+    tier_depths_map = summary.get("shot_tier_depths") or {}
+    shot_rows = []
+    runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}
+    for s in proj.get("shots") or []:
+        active_run = runs_by_id.get(s.get("active_run_id") or "")
+        td = tier_depths_map.get(s["id"]) or {"draft": 0, "upgrade": 0}
+        shot_rows.append(
+            {
+                "shot_index": s["shot_index"],
+                "shot_id": s["id"],
+                "mode": s["mode"],
+                "included": bool(s.get("included", True)),
+                "duration": s["duration"],
+                "trim_start_sec": s.get("trim_start_sec", 0.0),
+                "trim_end_sec": s.get("trim_end_sec"),
+                "depth": summary["shot_depths"].get(s["id"], 0),
+                "draft_depth": td.get("draft", 0),
+                "upgrade_depth": td.get("upgrade", 0),
+                "active_run_id": s.get("active_run_id"),
+                "active_run_status": active_run.get("status") if active_run else None,
+                "active_run_res": active_run.get("resolution") if active_run else None,
+                "updated_at": s.get("updated_at"),
+                "prompt_override_en": s.get("prompt_override_en"),
+                "camera_zh": s.get("camera_zh"),
+                "action_en": s.get("action_en"),
+                "asset_ids": list(s.get("asset_ids") or []),
+                "video_asset_ids": list(s.get("video_asset_ids") or []),
+                "audio_asset_id": s.get("audio_asset_id"),
+            }
+        )
+
+    out: dict[str, Any] = {
+        "project_id": proj["id"],
+        "title": proj["title"],
+        "ratio": proj["ratio"],
+        "style_preset": proj["style_preset"],
+        "plan_version": proj.get("plan_version"),
+        "shots": shot_rows,
+        "reconciled": reconciled,
+    }
+    if args.budget:
+        out["budget"] = summary
+    if getattr(args, "unlock_shot", None):
+        out["unlocked_ops"] = unlocked_ops
+    if args.resume:
+        out["resumed"] = resumed
+        out["manual_required"] = manual_required
+
+    lines = [
+        f"Project {proj['id']} ({proj['title']}) | ratio={proj['ratio']} style={proj['style_preset']} v{proj.get('plan_version')}",
+        f"Local CLI committed estimate: ${summary['committed_usd']:.4f} (scope: local_cli_estimated_usd_only)",
+    ]
+    for sr in shot_rows:
+        mark = "ON" if sr["included"] else "SKIP"
+        lines.append(
+            f"  #{sr['shot_index']:02d} [{mark}] {sr['mode']} {sr['duration']}s trim=[{sr['trim_start_sec']},{sr['trim_end_sec']}] depth={sr['draft_depth']}d/{sr['upgrade_depth']}u active={sr['active_run_id'] or '-'} ({sr['active_run_res'] or '-'})"
+        )
+    for m in manual_required:
+        lines.append(f"MANUAL_CHECK: run={m['run_id']} status={m['status']} - {m['note']}")
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    retry_job_id = getattr(args, "retry_pass2", None)
+    story_text = common._read_optional_story(
+        getattr(args, "story", None), getattr(args, "story_file", None)
+    )
+    if retry_job_id:
+        disallowed = []
+        if args.project:
+            disallowed.append("project")
+        if story_text is not None:
+            disallowed.append("--story/--story-file")
+        for attr, flag in (
+            ("director_notes", "--director-notes"),
+            ("shots", "--shots"),
+            ("mode", "--mode"),
+            ("target_total_sec", "--target-total-sec"),
+            ("style", "--style"),
+            ("ratio", "--ratio"),
+            ("title", "--title"),
+            ("replace_mode", "--replace-mode"),
+            ("expected_version", "--expected-version"),
+        ):
+            if getattr(args, attr, None) is not None:
+                disallowed.append(flag)
+        if disallowed:
+            raise StudioClientError(
+                f"Cannot combine --retry-pass2 with: {', '.join(disallowed)}."
+            )
+    elif not args.project:
+        raise StudioClientError("Provide <project|new> or --retry-pass2 <job_id>.")
+
+    eff_shots = int(args.shots) if args.shots is not None else 3
+    eff_mode = args.mode if args.mode is not None else "fast"
+    eff_replace_mode = args.replace_mode if args.replace_mode is not None else "auto"
+
+    def _cleanup_empty_shell(client: Any, shell_pid: str | None) -> None:
+        if not shell_pid:
+            return
+        try:
+            shell = client.get_project(shell_pid)
+            if not shell.get("shots") and not shell.get("assets") and not shell.get("runs"):
+                client.delete_project(shell_pid)
+        except Exception:
+            pass
+
+    created_shell_pid: str | None = None
+    with common.make_client(args) as client:
+        if retry_job_id:
+            started = client.retry_plan_pass2(retry_job_id)
+            target_pid = ""
+        else:
+            target_pid = args.project
+            replace_mode = eff_replace_mode
+            if target_pid == "new":
+                create_payload: dict[str, Any] = {
+                    "title": args.title or "未命名短片",
+                    "raw_story": story_text or "",
+                    "director_notes": args.director_notes or "",
+                    "style_preset": args.style or "modern_cn_urban",
+                    "ratio": args.ratio or "9:16",
+                }
+                created = client.create_project(create_payload)
+                target_pid = created["id"]
+                created_shell_pid = target_pid
+                replace_mode = "auto"
+
+            payload: dict[str, Any] = {
+                "shot_count": eff_shots,
+                "plan_mode": eff_mode,
+                "replace_mode": replace_mode,
+            }
+            if args.target_total_sec is not None:
+                payload["target_total_sec"] = int(args.target_total_sec)
+            if story_text is not None:
+                payload["raw_story"] = story_text
+            if args.director_notes is not None:
+                payload["director_notes"] = args.director_notes
+            if args.style is not None:
+                payload["style_preset"] = args.style
+            if args.ratio is not None:
+                payload["ratio"] = args.ratio
+            if args.expected_version is not None:
+                payload["expected_version"] = int(args.expected_version)
+
+            try:
+                started = client.start_plan_job(target_pid, payload)
+            except Exception:
+                _cleanup_empty_shell(client, created_shell_pid)
+                raise
+
+        job_id = str(started.get("job_id") or "")
+        if not job_id:
+            _cleanup_empty_shell(client, created_shell_pid)
+            raise StudioClientError("Plan job response missing job_id.")
+
+        if not args.wait:
+            out: dict[str, Any] = {
+                "job_id": job_id,
+                "status": started.get("status") or "queued",
+                "plan_mode": started.get("plan_mode") or eff_mode,
+                "stage": started.get("stage"),
+                "stage_label": started.get("stage_label") or "",
+                "project_id": target_pid or None,
+                "created_new_project": bool(created_shell_pid),
+            }
+            common._emit(
+                out,
+                as_json=args.json,
+                text=(
+                    f"Started plan job {job_id} (mode={out['plan_mode']}, status={out['status']}, "
+                    f"stage={out['stage_label'] or out['stage']})."
+                ),
+            )
+            return 0
+
+        deadline = time.monotonic() + max(5.0, float(args.timeout_sec))
+        poll_sec = max(0.0, float(args.poll_sec))
+        job: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            cur = client.get_plan_job(job_id)
+            st = cur.get("status")
+            if st in ("succeeded", "failed"):
+                job = cur
+                break
+            time.sleep(poll_sec)
+
+        if job is None:
+            _cleanup_empty_shell(client, created_shell_pid)
+            raise StudioClientError(
+                f"Plan job {job_id} is still running after {args.timeout_sec}s; check GET /api/plan-jobs/{job_id}."
+            )
+
+        if job.get("status") == "failed":
+            _cleanup_empty_shell(client, created_shell_pid)
+            fail_out = {
+                "ok": False,
+                "job_id": job_id,
+                "status": "failed",
+                "stage": job.get("stage"),
+                "stage_label": job.get("stage_label") or "",
+                "can_retry_pass2": bool(job.get("can_retry_pass2")),
+                "error_message": job.get("error_message") or "AI 拆镜失败",
+            }
+            retry_hint = f" (run `studio plan --retry-pass2 {job_id}`)" if fail_out["can_retry_pass2"] else ""
+            common._emit(
+                fail_out,
+                as_json=args.json,
+                text=f"Plan job {job_id} failed: {fail_out['error_message']}{retry_hint}",
+            )
+            return 1
+
+    proj = job.get("project") or {}
+    pid_out = proj.get("id") or job.get("result_project_id") or target_pid
+    if pid_out:
+        ledger = common.get_ledger(args)
+        ledger.record_project(pid_out, str(proj.get("title") or ""), "cloud_plan")
+    out_ok: dict[str, Any] = {
+        "ok": True,
+        "job_id": job_id,
+        "status": "succeeded",
+        "project_id": pid_out,
+        "title": proj.get("title"),
+        "plan_mode": job.get("plan_mode") or eff_mode,
+        "created_new_project": bool(created_shell_pid) or bool(job.get("created_new_project")),
+        "shot_count": len(proj.get("shots") or []),
+        "asset_count": len(proj.get("assets") or []),
+        "elapsed_sec": job.get("elapsed_sec"),
+        "model": job.get("model"),
+    }
+    common._emit(
+        out_ok,
+        as_json=args.json,
+        text=(
+            f"Plan job {job_id} succeeded -> project {out_ok['project_id']} ({out_ok['title']}), "
+            f"shots={out_ok['shot_count']}, assets={out_ok['asset_count']}, created_new={out_ok['created_new_project']}, "
+            f"elapsed={out_ok['elapsed_sec']}s"
+        ),
+    )
+    return 0
+
+
+def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
+    sub.add_parser("doctor", parents=[parent], help="Check Studio connectivity, FFmpeg capabilities, and auth.")
+
+    ap = sub.add_parser("audit-plan", parents=[parent], help="$0 Gate 0 static auditor for YAML/JSON blueprints or projects.")
+    ap.add_argument("target")
+    ap.add_argument("--target-sec", type=float, default=60.0)
+    ap.add_argument("--tolerance", type=float, default=4.0)
+    ap.add_argument("--tier", choices=("draft", "final", "2k"), default="draft")
+    ap.add_argument("--ratio", default=None)
+    ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--export-critic-context", nargs="?", const="-", default=None, help="Export $0 storyboard + matched lexicon JSON for local Agent critique ('-' for stdout).")
+    ap.add_argument("--critic", action="store_true", help="Invoke optional cloud 27B Storyboard Critic on a Studio project_id.")
+
+    lx = sub.add_parser("lexicon", parents=[parent], help="$0 offline query of Producer Vernacular -> H3 Visual Grammar lexicon.")
+    lx.add_argument("query", nargs="?", default="")
+    lx.add_argument("--category", choices=("urban_subtext", "action_wuxia", "adult_explicit_tension"), default=None)
+    lx.add_argument("--limit", type=int, default=8)
+
+    fc = sub.add_parser("framing-catalog", parents=[parent], help="$0 list of 16 plain-Chinese SVG camera framing cards.")
+    fc.add_argument("--category", default=None, help="Filter by Chinese category name (category_zh).")
+    fc.add_argument("--online", action="store_true", help="Fetch from Studio GET /api/framing-catalog instead of bundled YAML.")
+
+    ip = sub.add_parser("import-plan", parents=[parent], help="Validate YAML/JSON locally and send bounded JSON to Studio.")
+    ip.add_argument("project", help="'new' or existing project_id")
+    ip.add_argument("blueprint", help="Path to .yaml/.yml/.json blueprint")
+    ip.add_argument("--title", default=None)
+    ip.add_argument("--style", default=None)
+    ip.add_argument("--ratio", default=None)
+    ip.add_argument("--raw-story", default=None)
+    ip.add_argument("--director-notes", default=None)
+    ip.add_argument("--replace-mode", choices=("auto", "new_project"), default="auto")
+    ip.add_argument("--expected-version", type=int, default=None)
+    ip.add_argument("--target-sec", type=float, default=60.0)
+    ip.add_argument("--tolerance", type=float, default=4.0)
+    ip.add_argument("--skip-audit", action="store_true", help="Skip creative warnings only (never skips schema checks).")
+
+    st = sub.add_parser("status", parents=[parent], help="Inspect project shots, active runs, local ledger, and optional resume.")
+    st.add_argument("project")
+    st.add_argument("--budget", action="store_true")
+    st.add_argument("--resume", action="store_true")
+    st.add_argument("--unlock-shot", default=None, help="Explicitly unlock stuck uncertain/unknown_submit local intents for a shot.")
+
+    pl = sub.add_parser("plan", parents=[parent], help="Optional cloud 27B async storyboard planning (or --retry-pass2 checkpoint resume).")
+    pl.add_argument("project", nargs="?", default=None, help="'new' or existing project_id (omit with --retry-pass2).")
+    pl.add_argument("--retry-pass2", default=None, help="Resume a failed director-mode plan job from its Pass 1 checkpoint.")
+    pl.add_argument("--story", default=None, help="Raw story text.")
+    pl.add_argument("--story-file", default=None, help="UTF-8 file containing raw story text.")
+    pl.add_argument("--director-notes", default=None, help="Optional director notes.")
+    pl.add_argument("--shots", type=int, default=None, help="Target shot count (2..16, default: 3).")
+    pl.add_argument("--mode", choices=("fast", "director"), default=None, help="Planning mode (default: fast).")
+    pl.add_argument("--target-total-sec", type=int, default=None, help="Optional total runtime budget (10..240s).")
+    pl.add_argument("--style", default=None, help="Style preset ID.")
+    pl.add_argument("--ratio", default=None, help="Aspect ratio (e.g. 9:16, 16:9).")
+    pl.add_argument("--title", default=None, help="Initial title when project='new'.")
+    pl.add_argument("--replace-mode", choices=("auto", "new_project", "overwrite"), default=None)
+    pl.add_argument("--expected-version", type=int, default=None)
+    pl.add_argument("--wait", action="store_true", help="Poll until the plan job finishes.")
+    pl.add_argument("--poll-sec", type=float, default=2.5)
+    pl.add_argument("--timeout-sec", type=float, default=720.0)

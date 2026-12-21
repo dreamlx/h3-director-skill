@@ -1,0 +1,234 @@
+project_title: "港岛雨夜·旧钟表行"
+intent_spec:
+  facts:
+    - "1997年前夕的九龙雨夜，旧钟表行熄灯后仍留着一盏绿罩台灯。"
+    - "阿耀把一只停在 11:47 的钢表推过玻璃柜台，林小姐指尖停在表冠上。"
+    - "柜台后的挂钟与街对面霓虹倒影构成唯一冷暖光源。"
+  conflict: "林小姐必须在午夜渡轮开航前决定是带走这只表，还是把它留在九龙。"
+  reveal_order:
+    - "暴雨街巷建立孤寂空间与绿灯招牌"
+    - "玻璃柜台上的停摆钢表揭示线索"
+    - "两人克制对视与简短四句对白推动抉择"
+    - "表背刻字与留下的雨伞完成留白收尾"
+  ending_beat: "阿耀熄掉台灯走入雨幕，玻璃上只剩绿光与未动过的钢表。"
+
+staging_block:
+  room_geography: "Narrow Hong Kong watchmaker shop interior, scratched glass counter running horizontally, rain-streaked front window facing emerald neon alley."
+  camera_axis: "Camera stays on the customer side looking toward the counter, keeping Ah-Yiu on screen-left and Miss Lin on screen-right."
+  character_blocking: "Ah-Yiu leans quietly behind the counter under warm amber desk lamp; Miss Lin stands opposite in a damp charcoal trench coat."
+  prop_wardrobe_state: "Vintage steel wristwatch stopped at 11:47, emerald banker lamp, dark wooden counter, folded clear umbrella with rain droplets."
+
+assets:
+  - kind: character
+    name: "阿耀"
+    role_note: "沉默克制的旧钟表匠，浅灰旧衬衫挽袖"
+    prompt_en: "Authentic East Asian man in his late 30s, quiet weathered face, short damp dark hair, rolled-up pale gray cotton shirt, subtle stubble, warm amber desk lamp side lighting, natural unretouched skin pores, 35mm Kodak Vision3 film photography, Hong Kong neo-noir realism."
+  - kind: character
+    name: "林小姐"
+    role_note: "冷艳克制的女客，深灰湿风衣"
+    prompt_en: "Authentic East Asian woman in her early 30s, composed melancholy eyes, dark bob hair slightly damp from rain, dark charcoal belted trench coat, minimal silver earrings, cool emerald window light contrasting warm amber bounce, natural skin texture, 35mm Hong Kong neo-noir film photography."
+  - kind: environment
+    name: "旧钟表行"
+    role_note: "雨夜九龙老钟表铺，绿罩台灯与湿玻璃柜台"
+    prompt_en: "Unoccupied narrow vintage Hong Kong watchmaker shop interior at night, scratched glass display counter, shelves of brass clocks, single glowing warm amber banker lamp, rain-streaked storefront window reflecting emerald neon outside, moody shadows, 35mm film realism."
+
+shots:
+  - shot_id: 1
+    title_zh: "雨巷远景定调"
+    story_beat_zh: "暴雨夜的九龙窄巷，旧钟表行橱窗亮着唯一暖灯。"
+    duration: 7
+    shot_size: "ELS"
+    camera_zh: "大远景 ELS，固定微缓推镜"
+    mode: r2v
+    asset_names: ["旧钟表行", "阿耀"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Rain-slicked narrow Kowloon alley at midnight with the glass storefront of the old watch shop glowing amber against emerald neon reflections."
+    action_en: "Slow steady dolly push through continuous fine rain toward the rain-streaked window where Ah-Yiu sits dimly visible behind the counter."
+    end_state_en: "Camera holds outside the wet glass framing the solitary banker lamp and blurred brass clocks inside."
+    audio_en: "Heavy steady tropical rain on awning, distant harbor ferry horn, muffled street puddles."
+    music_en: ""
+
+  - shot_id: 2
+    title_zh: "台灯下的表匠"
+    story_beat_zh: "阿耀在灯下抬头望向门铃响处。"
+    duration: 7
+    shot_size: "CU"
+    camera_zh: "近景 CU，浅景深微晃手持"
+    mode: r2v
+    asset_names: ["阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Close-up of Ah-Yiu angled over the wooden workbench, warm amber lamp grazing one cheekbone, dark shadows across his shirt collar."
+    action_en: "Ah-Yiu lowers a watchmaker loupe slowly from his eye and turns his gaze calmly toward the shop door as emerald neon flickers off-screen."
+    end_state_en: "He holds still watching the doorway, jaw relaxed, tiny bead of light reflected in his pupils."
+    dialogue_speaker: "阿耀"
+    dialogue_text: "你迟了十分钟。"
+    audio_en: "Soft brass shop bell fading, steady wall-clock ticking, rain tapping glass."
+    music_en: ""
+
+  - shot_id: 3
+    title_zh: "玻璃柜台对峙"
+    story_beat_zh: "林小姐收起雨伞停在柜台对面，隔着玻璃形成对峙距离。"
+    duration: 5
+    shot_size: "LS"
+    camera_zh: "远景 LS，侧面长焦压缩"
+    mode: r2v
+    asset_names: ["林小姐", "阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 5.0
+    start_state_en: "Long shot across the narrow watch shop floor showing Ah-Yiu behind the counter on the left and Miss Lin standing inside the door on the right."
+    action_en: "Miss Lin slowly closes her wet clear umbrella, resting its tip against the tile floor while looking straight at Ah-Yiu across the empty glass counter."
+    end_state_en: "Both characters stand motionless separated by the glowing amber lamp pool between them."
+    audio_en: "Soft click of wet umbrella clasp, water dripping onto ceramic tile, steady ticking."
+    music_en: ""
+
+  - shot_id: 4
+    title_zh: "停摆钢表推进"
+    story_beat_zh: "一只停在十一点四十七分的钢表被推过桌面。"
+    duration: 5
+    shot_size: "ECU"
+    camera_zh: "大特写 ECU，俯拍贴面滑轨"
+    mode: r2v
+    asset_names: ["阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 4.0
+    start_state_en: "Extreme close-up of a scratched steel wristwatch resting on dark glass beside warm lamp reflections, hands frozen at 11:47."
+    action_en: "Ah-Yiu's thumb pushes the watch gently across the smooth glass surface until it settles inside the bright circular pool of light."
+    end_state_en: "The steel bezel glints softly with wet reflections from the storefront window."
+    audio_en: "Subtle metal scrape gliding over glass, crisp ambient ticking."
+    music_en: ""
+
+  - shot_id: 5
+    title_zh: "双人柜台静默"
+    story_beat_zh: "两人隔着玻璃停住呼吸，空气紧绷。"
+    duration: 7
+    shot_size: "MS"
+    camera_zh: "中景 MS，固定机位微移"
+    mode: r2v
+    asset_names: ["林小姐", "阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Medium two-shot framing Ah-Yiu on the left and Miss Lin on the right across the lit counter, emerald glass streaks behind her shoulder."
+    action_en: "Miss Lin takes one quiet half-step closer and looks down at the steel wristwatch without raising her hand."
+    end_state_en: "She keeps her posture poised and unreadable while Ah-Yiu waits patiently with palms flat on the wood."
+    dialogue_speaker: "林小姐"
+    dialogue_text: "表还是停着的。"
+    audio_en: "Quiet shop interior room tone, muffled rain outside, faint clock pendulum."
+    music_en: ""
+
+  - shot_id: 6
+    title_zh: "指尖轻触表冠"
+    story_beat_zh: "林小姐指尖悬停后轻触冰冷表冠。"
+    duration: 5
+    shot_size: "ECU"
+    camera_zh: "大特写 ECU，极浅景深固定"
+    mode: r2v
+    asset_names: ["林小姐", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 3.0
+    start_state_en: "Extreme close-up of Miss Lin's pale fingertips hovering a centimeter above the steel watch crown."
+    action_en: "Her index finger settles gently onto the ridges of the crown and pauses without winding it."
+    end_state_en: "Fingertip rests motionless against brushed metal catching cool emerald shimmer."
+    audio_en: "Faint brush of skin on cold steel, distant wet tire hiss passing outside."
+    music_en: ""
+
+  - shot_id: 7
+    title_zh: "林小姐眼神动摇"
+    story_beat_zh: "林小姐抬眼回应，透露出发船前的犹豫。"
+    duration: 7
+    shot_size: "CU"
+    camera_zh: "近景 CU，轻微缓慢推近"
+    mode: r2v
+    asset_names: ["林小姐", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Close-up of Miss Lin facing screen-left, cool emerald reflections brushing her damp bob hair and collar."
+    action_en: "She lifts her eyes quietly from the counter toward Ah-Yiu, breathing gently through parted lips before speaking."
+    end_state_en: "Her gaze lingers steady yet glistening with restrained emotion."
+    dialogue_speaker: "林小姐"
+    dialogue_text: "船十二点开。"
+    audio_en: "Soft damp breathing, steady rain drumming on tin eaves."
+    music_en: ""
+
+  - shot_id: 8
+    title_zh: "阿耀轻声收尾"
+    story_beat_zh: "阿耀没有挽留，只把选择权交回给她。"
+    duration: 5
+    shot_size: "MCU"
+    camera_zh: "中近景 MCU，过肩构图固定"
+    mode: r2v
+    asset_names: ["阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 4.0
+    start_state_en: "Medium close-up of Ah-Yiu from slightly behind the glass lamp, warm amber edge lighting along his jaw."
+    action_en: "He gives a barely perceptible nod and slowly withdraws his hands off the counter back into the shadow."
+    end_state_en: "He stands calmly waiting, shoulders slack, eyes lowered respectfully."
+    dialogue_speaker: "阿耀"
+    dialogue_text: "留这儿，也行。"
+    audio_en: "Low resonant voice, subtle wood creak, steady clock ticks."
+    music_en: ""
+
+  - shot_id: 9
+    title_zh: "表背刻字微光"
+    story_beat_zh: "翻转的钢表背面露出磨浅的年份刻痕。"
+    duration: 7
+    shot_size: "ECU"
+    camera_zh: "大特写 ECU，缓慢横移微距"
+    mode: r2v
+    asset_names: ["旧钟表行", "林小姐"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Macro extreme close-up of the brushed steel watch case-back resting on velvet cloth beneath warm tungsten light."
+    action_en: "Slow lateral slider move reveals fine worn hairline scratches and faded engraved numerals across the curved steel."
+    end_state_en: "Lamp glare drifts off the edge leaving the shadowed counter quiet and stark."
+    audio_en: "Deep resonant ticking slowed inside empty room silence, muffled alley rain."
+    music_en: ""
+
+  - shot_id: 10
+    title_zh: "门外绿灯倒影"
+    story_beat_zh: "林小姐转身望向门外暴雨夜色。"
+    duration: 5
+    shot_size: "CU"
+    camera_zh: "近景 CU，玻璃反射隔拍"
+    mode: r2v
+    asset_names: ["林小姐", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 3.0
+    start_state_en: "Close-up of Miss Lin turned partially toward the rain-covered storefront window, double reflection overlapping her profile."
+    action_en: "She glances briefly outside toward the passing neon glow as raindrops slide down the pane across her reflection."
+    end_state_en: "Her shoulder moves slightly toward the doorway preparing to step out."
+    audio_en: "Raindrops streaking wet glass, soft rustle of heavy trench coat fabric."
+    music_en: ""
+
+  - shot_id: 11
+    title_zh: "独自熄灭台灯"
+    story_beat_zh: "阿耀独自站在微暗的店中，伸手轻拉台灯链绳。"
+    duration: 7
+    shot_size: "MS"
+    camera_zh: "中景 MS，固定构图留白"
+    mode: r2v
+    asset_names: ["阿耀", "旧钟表行"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Medium shot of Ah-Yiu standing quietly behind the empty counter as amber light still illuminates the untouched steel watch."
+    action_en: "He reaches calmly toward the brass pull-chain of the banker lamp and tugs it downward gently."
+    end_state_en: "Warm light snaps off leaving only cool emerald rain reflections across his silhouette and the gleaming watch."
+    audio_en: "Crisp metallic lamp-chain click, echoing ferry horn fading into rain."
+    music_en: ""
+
+  - shot_id: 12
+    title_zh: "空铺留白终景"
+    story_beat_zh: "雨夜玻璃后空无一人，只余霓虹微光与未动的钢表。"
+    duration: 7
+    shot_size: "LS"
+    camera_zh: "远景 LS，缓慢后拉定格"
+    mode: r2v
+    asset_names: ["旧钟表行", "阿耀"]
+    trim_start_sec: 0.5
+    trim_end_sec: 6.5
+    start_state_en: "Long shot from outside the wet glass storefront showing the darkened interior bathed in cool emerald neon streaks."
+    action_en: "Camera pulls slowly backward down the gleaming wet pavement as steady rain washes diagonally through the frame."
+    end_state_en: "The quiet watch shop recedes into night mist while the tiny metal bezel glints once faintly inside."
+    audio_en: "Continuous rain receding softly, distant harbor wash, calm silence."
+    music_en: ""

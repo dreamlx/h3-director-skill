@@ -1,0 +1,611 @@
+"""Hardened HTTP client for ai4all-studio (no plaintext CLI key, origin-pinned auth, verified downloads)."""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urljoin, urlsplit
+
+import httpx
+
+from .media_tools import probe_media
+
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_MEDIA_PREFIXES = ("/api/media/", "/api/exports/")
+
+
+def redact_secret(text: str, secret: str | None) -> str:
+    if not secret or not text:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
+class StudioClientError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int | None = None, uncertain_submit: bool = False) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.uncertain_submit = uncertain_submit
+
+
+class StudioClient:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str | None = None,
+        *,
+        allow_insecure_http: bool = False,
+        timeout: float = 60.0,
+    ) -> None:
+        cleaned = (base_url or "").strip().rstrip("/")
+        parsed = urlsplit(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise StudioClientError(f"Invalid STUDIO_BASE_URL: {cleaned!r}")
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "http" and host not in _LOCAL_HOSTS and not allow_insecure_http:
+            raise StudioClientError(
+                f"Refusing plain HTTP for non-localhost URL ({cleaned}). Use https:// or pass --allow-insecure-http."
+            )
+        self.base_url = cleaned
+        self._origin = (parsed.scheme, parsed.netloc.lower())
+        self._api_key = (api_key or "").strip() or None
+        self._timeout = timeout
+        self._client = httpx.Client(follow_redirects=False, timeout=timeout)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "StudioClient":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    def _headers(self, *, require_auth: bool = False) -> dict[str, str]:
+        if require_auth and not self._api_key:
+            raise StudioClientError(
+                "STUDIO_API_KEY environment variable is required for authenticated commands."
+            )
+        if self._api_key:
+            return {"X-API-Key": self._api_key}
+        return {}
+
+    def _check_same_origin(self, url: str) -> None:
+        parsed = urlsplit(url)
+        if (parsed.scheme, parsed.netloc.lower()) != self._origin:
+            raise StudioClientError("Refusing to send credentials to a different origin.")
+
+    @staticmethod
+    def _seg(raw: str, label: str = "id") -> str:
+        val = str(raw or "").strip()
+        if not val or val in (".", "..") or "/" in val or "\\" in val or "?" in val or "#" in val:
+            raise StudioClientError(f"Invalid {label} path segment: {raw!r}")
+        return quote(val, safe="")
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        require_auth: bool = True,
+        timeout: float | None = None,
+        mark_submit_uncertain: bool = False,
+    ) -> Any:
+        url = urljoin(self.base_url + "/", path.lstrip("/"))
+        self._check_same_origin(url)
+        headers = self._headers(require_auth=require_auth)
+        try:
+            resp = self._client.request(
+                method,
+                url,
+                headers=headers,
+                json=json_body,
+                timeout=timeout or self._timeout,
+            )
+        except httpx.TimeoutException as exc:
+            msg = redact_secret(f"Request timed out ({method} {path}): {exc}", self._api_key)
+            raise StudioClientError(msg, uncertain_submit=mark_submit_uncertain) from exc
+        except httpx.HTTPError as exc:
+            msg = redact_secret(f"Network error ({method} {path}): {exc}", self._api_key)
+            raise StudioClientError(msg, uncertain_submit=mark_submit_uncertain) from exc
+
+        if 300 <= resp.status_code < 400:
+            raise StudioClientError(
+                f"Unexpected redirect (HTTP {resp.status_code}) on {path}; redirects are disabled to protect credentials.",
+                status_code=resp.status_code,
+                uncertain_submit=mark_submit_uncertain,
+            )
+
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                data = resp.json()
+                detail = str(data.get("detail") or data)
+            except Exception:
+                detail = resp.text[:300]
+            detail = redact_secret(detail, self._api_key)
+            uncertain = mark_submit_uncertain and resp.status_code in (502, 503, 504, 520, 521, 522, 523, 524)
+            raise StudioClientError(
+                f"HTTP {resp.status_code} on {method} {path}: {detail}",
+                status_code=resp.status_code,
+                uncertain_submit=uncertain,
+            )
+
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise StudioClientError(
+                f"Invalid JSON response from {method} {path}",
+                uncertain_submit=mark_submit_uncertain,
+            ) from exc
+
+    def download_studio_media(
+        self,
+        media_url: str,
+        dest_path: Path,
+        *,
+        verify_video: bool = True,
+    ) -> Path:
+        """Download strictly from /api/media/* or /api/exports/* on the configured origin; atomic publish."""
+        if not media_url:
+            raise StudioClientError("Empty media URL.")
+        if media_url.startswith("/"):
+            if not media_url.startswith(_ALLOWED_MEDIA_PREFIXES):
+                raise StudioClientError(f"Disallowed media path prefix: {media_url}")
+            url = urljoin(self.base_url + "/", media_url.lstrip("/"))
+        else:
+            parsed = urlsplit(media_url)
+            if (parsed.scheme, parsed.netloc.lower()) != self._origin:
+                raise StudioClientError("Refusing to download media from a different origin.")
+            if not parsed.path.startswith(_ALLOWED_MEDIA_PREFIXES):
+                raise StudioClientError(f"Disallowed media path prefix: {parsed.path}")
+            url = media_url
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
+        try:
+            with self._client.stream(
+                "GET", url, headers=self._headers(require_auth=True), timeout=max(self._timeout, 120.0)
+            ) as resp:
+                if resp.status_code >= 300:
+                    raise StudioClientError(
+                        f"Failed to download media (HTTP {resp.status_code}) from {media_url}",
+                        status_code=resp.status_code,
+                    )
+                with tmp_path.open("wb") as f:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        f.write(chunk)
+            if tmp_path.stat().st_size == 0:
+                raise StudioClientError(f"Downloaded empty media file from {media_url}")
+            if verify_video:
+                probe_media(tmp_path)
+            os.replace(tmp_path, dest_path)
+            return dest_path
+        except StudioClientError:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise StudioClientError(
+                redact_secret(f"Media download/verification failed: {exc}", self._api_key)
+            ) from exc
+
+    def health(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/health", require_auth=False)
+
+    def config(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/config", require_auth=False)
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        return self._request_json("GET", "/api/projects", require_auth=True)
+
+    def list_style_presets(self) -> list[dict[str, Any]]:
+        return self._request_json("GET", "/api/style-presets", require_auth=True)
+
+    def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json("POST", "/api/projects", json_body=payload, require_auth=True)
+
+    def get_project(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET", f"/api/projects/{self._seg(project_id, 'project_id')}", require_auth=True
+        )
+
+    def update_project(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "PATCH",
+            f"/api/projects/{self._seg(project_id, 'project_id')}",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def duplicate_project(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/duplicate",
+            require_auth=True,
+        )
+
+    def delete_project(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "DELETE", f"/api/projects/{self._seg(project_id, 'project_id')}", require_auth=True
+        )
+
+    def import_plan(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST", f"/api/projects/{project_id}/import-plan", json_body=payload, require_auth=True
+        )
+
+    def update_asset(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "PATCH",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def delete_asset(
+        self, asset_id: str, *, expected_shot_ids: list[str] | None = None
+    ) -> dict[str, Any]:
+        path = f"/api/assets/{self._seg(asset_id, 'asset_id')}"
+        if expected_shot_ids is not None:
+            qs = quote(",".join(expected_shot_ids), safe=",")
+            path = f"{path}?expected_shot_ids={qs}"
+        return self._request_json("DELETE", path, require_auth=True)
+
+    def upload_image_asset(
+        self,
+        project_id: str,
+        file_path: Path,
+        *,
+        kind: str = "user_ref",
+        name: str = "用户参考图",
+        role_note: str = "",
+    ) -> dict[str, Any]:
+        if not file_path.is_file():
+            raise StudioClientError(f"Image file not found: {file_path}")
+        url = urljoin(
+            self.base_url + "/",
+            f"api/projects/{self._seg(project_id, 'project_id')}/assets/upload",
+        )
+        self._check_same_origin(url)
+        headers = self._headers(require_auth=True)
+        try:
+            with file_path.open("rb") as fh:
+                resp = self._client.post(
+                    url,
+                    headers=headers,
+                    data={"name": name, "kind": kind, "role_note": role_note},
+                    files={"file": (file_path.name, fh)},
+                    timeout=120.0,
+                )
+        except httpx.HTTPError as exc:
+            raise StudioClientError(
+                redact_secret(f"Image upload failed: {exc}", self._api_key)
+            ) from exc
+        if 300 <= resp.status_code < 400:
+            raise StudioClientError(
+                f"Unexpected redirect (HTTP {resp.status_code}) on image upload.",
+                status_code=resp.status_code,
+            )
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                data = resp.json()
+                detail = str(data.get("detail") or data)
+            except Exception:
+                detail = resp.text[:300]
+            raise StudioClientError(
+                f"HTTP {resp.status_code} on image upload: {redact_secret(detail, self._api_key)}",
+                status_code=resp.status_code,
+            )
+        return resp.json()
+
+    def replace_asset_image(self, asset_id: str, file_path: Path) -> dict[str, Any]:
+        if not file_path.is_file():
+            raise StudioClientError(f"Image file not found: {file_path}")
+        url = urljoin(
+            self.base_url + "/",
+            f"api/assets/{self._seg(asset_id, 'asset_id')}/upload",
+        )
+        self._check_same_origin(url)
+        headers = self._headers(require_auth=True)
+        try:
+            with file_path.open("rb") as fh:
+                resp = self._client.post(
+                    url,
+                    headers=headers,
+                    files={"file": (file_path.name, fh)},
+                    timeout=120.0,
+                )
+        except httpx.HTTPError as exc:
+            raise StudioClientError(
+                redact_secret(f"Image replace failed: {exc}", self._api_key)
+            ) from exc
+        if 300 <= resp.status_code < 400:
+            raise StudioClientError(
+                f"Unexpected redirect (HTTP {resp.status_code}) on image replace.",
+                status_code=resp.status_code,
+            )
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                data = resp.json()
+                detail = str(data.get("detail") or data)
+            except Exception:
+                detail = resp.text[:300]
+            raise StudioClientError(
+                f"HTTP {resp.status_code} on image replace: {redact_secret(detail, self._api_key)}",
+                status_code=resp.status_code,
+            )
+        return resp.json()
+
+    def update_run_tags(
+        self,
+        run_id: str,
+        failure_tags: list[str],
+        *,
+        qa_verdict: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"failure_tags": list(failure_tags)}
+        if qa_verdict is not None:
+            payload["qa_verdict"] = str(qa_verdict)
+        return self._request_json(
+            "PATCH",
+            f"/api/runs/{self._seg(run_id, 'run_id')}/tags",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def create_style_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST", "/api/style-presets", json_body=payload, require_auth=True
+        )
+
+    def update_style_preset(self, preset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "PATCH",
+            f"/api/style-presets/{self._seg(preset_id, 'preset_id')}",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def delete_style_preset(self, preset_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "DELETE",
+            f"/api/style-presets/{self._seg(preset_id, 'preset_id')}",
+            require_auth=True,
+        )
+
+    def generate_asset(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{asset_id}/generate",
+            json_body=payload,
+            require_auth=True,
+            timeout=180.0,
+        )
+
+    def compile_preview_asset(self, asset_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{asset_id}/compile-preview",
+            json_body=payload or {},
+            require_auth=True,
+        )
+
+    def preflight_shot(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST", f"/api/shots/{shot_id}/preflight", json_body=payload, require_auth=True
+        )
+
+    def generate_shot(
+        self,
+        shot_id: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/shots/{shot_id}/generate",
+            json_body=payload,
+            require_auth=True,
+            timeout=timeout,
+            mark_submit_uncertain=True,
+        )
+
+    def resume_run(self, run_id: str) -> dict[str, Any]:
+        return self._request_json("POST", f"/api/runs/{run_id}/resume", require_auth=True)
+
+    def update_shot(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json("PATCH", f"/api/shots/{shot_id}", json_body=payload, require_auth=True)
+
+    def use_prev_last_frame(self, shot_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST", f"/api/shots/{shot_id}/use-prev-last-frame", require_auth=True
+        )
+
+    def extract_voice_ref(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST", f"/api/shots/{shot_id}/extract-voice-ref", json_body=payload, require_auth=True
+        )
+
+    def upload_audio_asset(
+        self,
+        project_id: str,
+        file_path: Path,
+        *,
+        name: str = "项目配乐",
+        role_note: str = "",
+    ) -> dict[str, Any]:
+        if not file_path.is_file():
+            raise StudioClientError(f"Audio file not found: {file_path}")
+        url = urljoin(self.base_url + "/", f"api/projects/{project_id}/assets/upload-audio")
+        self._check_same_origin(url)
+        headers = self._headers(require_auth=True)
+        try:
+            with file_path.open("rb") as fh:
+                resp = self._client.post(
+                    url,
+                    headers=headers,
+                    data={"name": name, "role_note": role_note},
+                    files={"file": (file_path.name, fh)},
+                    timeout=120.0,
+                )
+        except httpx.HTTPError as exc:
+            raise StudioClientError(
+                redact_secret(f"Audio upload failed: {exc}", self._api_key)
+            ) from exc
+        if 300 <= resp.status_code < 400:
+            raise StudioClientError(
+                f"Unexpected redirect (HTTP {resp.status_code}) on audio upload.",
+                status_code=resp.status_code,
+            )
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                data = resp.json()
+                detail = str(data.get("detail") or data)
+            except Exception:
+                detail = resp.text[:300]
+            raise StudioClientError(
+                f"HTTP {resp.status_code} on audio upload: {redact_secret(detail, self._api_key)}",
+                status_code=resp.status_code,
+            )
+        return resp.json()
+
+    def upload_video_asset(
+        self,
+        project_id: str,
+        file_path: Path,
+        *,
+        name: str = "动作参考视频",
+        role_note: str = "",
+    ) -> dict[str, Any]:
+        if not file_path.is_file():
+            raise StudioClientError(f"Video file not found: {file_path}")
+        url = urljoin(self.base_url + "/", f"api/projects/{project_id}/assets/upload-video")
+        self._check_same_origin(url)
+        headers = self._headers(require_auth=True)
+        try:
+            with file_path.open("rb") as fh:
+                resp = self._client.post(
+                    url,
+                    headers=headers,
+                    data={"name": name, "role_note": role_note},
+                    files={"file": (file_path.name, fh)},
+                    timeout=180.0,
+                )
+        except httpx.HTTPError as exc:
+            raise StudioClientError(
+                redact_secret(f"Video upload failed: {exc}", self._api_key)
+            ) from exc
+        if 300 <= resp.status_code < 400:
+            raise StudioClientError(
+                f"Unexpected redirect (HTTP {resp.status_code}) on video upload.",
+                status_code=resp.status_code,
+            )
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                data = resp.json()
+                detail = str(data.get("detail") or data)
+            except Exception:
+                detail = resp.text[:300]
+            raise StudioClientError(
+                f"HTTP {resp.status_code} on video upload: {redact_secret(detail, self._api_key)}",
+                status_code=resp.status_code,
+            )
+        return resp.json()
+
+    def get_storyboard_audit(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET", f"/api/projects/{project_id}/storyboard-audit", require_auth=True
+        )
+
+    def get_critic_context(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET", f"/api/projects/{project_id}/critic-context", require_auth=True
+        )
+
+    def start_critic_job(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{project_id}/critic-jobs",
+            require_auth=True,
+        )
+
+    def get_critic_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/critic-jobs/{job_id}",
+            require_auth=True,
+        )
+
+    def run_project_critic(
+        self,
+        project_id: str,
+        *,
+        poll_sec: float = 2.0,
+        timeout_sec: float = 240.0,
+    ) -> dict[str, Any]:
+        started = self.start_critic_job(project_id)
+        job_id = str(started.get("job_id") or "")
+        if not job_id:
+            raise StudioClientError("Critic job did not return a job_id.")
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            job = self.get_critic_job(job_id)
+            status = job.get("status")
+            if status == "succeeded":
+                return {
+                    "static_audit": job.get("static_audit"),
+                    "critic_report": job.get("critic_report"),
+                    "critic_stale": bool(job.get("critic_stale")),
+                }
+            if status == "failed":
+                raise StudioClientError(str(job.get("error_message") or "AI 导演审片失败"))
+            time.sleep(poll_sec)
+        raise StudioClientError(
+            f"AI 导演审片任务（{job_id}）仍在后台执行，请稍后通过 GET /api/critic-jobs/{job_id} 查询结果。"
+        )
+
+    def revise_shot(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/shots/{shot_id}/revise",
+            json_body=payload,
+            require_auth=True,
+            timeout=120.0,
+        )
+
+    def start_plan_job(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{project_id}/plan-jobs",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def get_plan_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json("GET", f"/api/plan-jobs/{job_id}", require_auth=True)
+
+    def retry_plan_pass2(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/plan-jobs/{job_id}/retry-pass2",
+            require_auth=True,
+        )
+
+    def get_framing_catalog(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/framing-catalog", require_auth=False)
+
+    def export_reel(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{project_id}/export",
+            json_body=payload,
+            require_auth=True,
+            timeout=300.0,
+        )

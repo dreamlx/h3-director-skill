@@ -1,0 +1,94 @@
+id: "MiniMax-H3-Image"
+version: "h3-img-2026.12.21.1"
+order: 1
+label: "MiniMax-H3-Image（默认 · 电影质感无审 ~25s）"
+protocol: "h3_v1_strict"
+response_format: "url"
+
+capabilities:
+  supports_seed: false
+  supports_negative_prompt: false
+  supports_lora: false
+  supports_steps: false
+  supports_sampler: false
+  allow_environment_lora: false
+
+defaults: {}
+
+director_guidance: |
+  Target default image engine: MiniMax-H3-Image (33B DiT + Qwen3-VL-32B, 6-step CFG=1.0).
+  Write each `prompt_en` as ONE coherent, literal natural-English descriptive paragraph (100–200 words, NEVER comma-separated SDXL tag soup):
+  1) Medium & framing first (e.g., candid 50mm documentary still photograph, medium three-quarter shot at eye level).
+  2) Spatial layout & exact count (for `character`: explicitly one person alone in frame; for `environment`: explicitly an unoccupied empty space).
+  3) Subject appearance, exact garment/undress state, held prop, and static frozen body geometry (describe concrete spatial positions of hands, torso, and props rather than vague adjectives or sequential motion verbs).
+  4) Setting, foreground/background placement, and ONE clear primary practical light source (avoid conflicting light curves or HDR buzzwords).
+  5) Restrained, realistic surface material and balanced color tone (avoid over-saturation buzzwords such as "photorealistic", "8K", "masterpiece", "subsurface scattering", "heavy grain", or unprompted "flushed" redness unless story-critical).
+  6) Use strictly positive visual statements (NEVER write "NO ..." / "avoid ..."; if describing literal in-scene text inside JSON strings, use single quotes or Chinese quotes 「」 rather than unescaped ASCII double quotes).
+
+compile:
+  # Narrowly scoped cleanup for known legacy system boilerplate ONLY — never mutate user story facts.
+  strip_legacy_phrases:
+    - "NO Western faces"
+    - "NO ornate European molding"
+    - "NO vintage 90s filter"
+    - "NO plastic CGI look"
+    - "no plastic AI look"
+    - "no glossy AI look"
+    - "subsurface scattering"
+    - "heavy 35mm film grain"
+  strip_leading_ratio_prefix: true
+  warn_keywords:
+    - pattern: "\\b(8k|4k ultra|hyper[- ]?detailed|photorealistic|masterpiece|best quality|hdr)\\b"
+      message: "MiniMax-H3-Image 原生高细节，堆砌 8K/photorealistic/HDR 词易引发过锐发脆，建议用自然镜头与材质描写替代。"
+    - pattern: "\\b(flushed|bright red skin)\\b"
+      message: "MiniMax-H3-Image 红通道敏感，写 flushed/bright red 容易出现皮肤过度泛红，建议改用 warm skin tone 或 subtle warmth。"
+    - pattern: "\\b(NO\\s+[A-Z][a-z]+|no\\s+extra\\s+fingers|avoid\\s+blur)\\b"
+      message: "MiniMax-H3-Image 无负向通道，正文中的否定词可能产生概念泄漏，建议改为正向描述。"
+  character_suffix: "subtle fine analog film grain, balanced natural color grading"
+  environment_suffix: "unoccupied empty space, subtle fine analog film grain, balanced natural color grading"
+  no_text_clause: "The image contains no text, letters, or numbers."
+
+preset_overrides: {}
+
+turnaround_4view:
+  version: "1"
+  asset_kind: character
+  image_ratio: "16:9"
+  default_background: neutral_gray
+  backgrounds_en:
+    neutral_gray: "light neutral gray"
+    white: "matte white"
+
+  prompt_en: >-
+    A live-action studio sheet shows four views of one person, one per column. In order from the left,
+    show the straight-on full-body front, the straight-on full-body back with the head facing away,
+    the full-body 90-degree anatomical left profile with the nose pointing image-left, and the front
+    head-and-shoulders close-up matching the first face. The full-body views share a scale and foot line,
+    with crowns and shoes visible and blank space between columns. The person is {identity_en}. They wear
+    {wardrobe_en}. {prop_en} Match face, hair, build, wardrobe, and anatomical sides across views.
+    Relaxed upright stance, neutral expression, seamless {background_en} backdrop, one broad soft light,
+    and neutral color.
+
+  empty_hands_en: "Both hands rest naturally at the sides, empty."
+  prop_en: >-
+    The person carries exactly one {prop_description_en}, {prop_placement_en}.
+    Its shape, color, and attachment or grip stay fixed. Show the portion visible at each angle and crop.
+
+  r2v:
+    # These fragments are for the trusted server-side H3-IR assembler.
+    subject_definition_en: >-
+      {subject_tag} is {character_name}, the single individual shown in the four views of {picture_tag}.
+    picture_definition_en: >-
+      {picture_tag} is the appearance sheet for {subject_tag}, with front, back, left profile, and facial close-up views.
+    subject_retention_en: >-
+      {subject_tag} (appears in [Shot 1]): fully_preserved - keep face, hair, build, wardrobe, and assigned
+      accessories or prop, including their anatomical placement where visible.
+    picture_retention_en: >-
+      {picture_tag} (appearance source for [Shot 1]): partially_preserved - use it only for {subject_tag}'s appearance.
+      The shot defines the setting, lighting, pose, and framing. Keep the reference backdrop, column layout,
+      and studio pose out of the scene.
+    # Plain text for the current Studio pilot. Safe to put in the character asset's role_note.
+    pilot_role_note_en: >-
+      Appearance reference only. All depictions show the same person, who appears once in the shot.
+      Keep face, hair, build, clothes and prop placement as visible. Use the shot's own setting,
+      lighting, pose and framing. Exclude the reference backdrop and panel layout.

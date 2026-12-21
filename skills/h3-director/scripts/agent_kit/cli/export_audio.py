@@ -1,0 +1,326 @@
+"""CLI commands for audio post mixing, voice locking, and reel export."""
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+from typing import Any
+
+from agent_kit.audio_mix import MixError, build_plan as build_audio_mix_plan, mix_audio as run_audio_mix
+from agent_kit.client import StudioClientError
+from agent_kit.media_tools import burn_subtitles, generate_srt, mux_soft_subtitles
+
+from . import common
+
+
+def cmd_mix_audio(args: argparse.Namespace) -> int:
+    video_p = Path(args.video)
+    manifest_p = Path(args.clips_manifest)
+    speech_p = Path(args.speech)
+    cue_p = Path(args.audio_cue) if args.audio_cue else None
+    ss_p = Path(args.shot_sources) if args.shot_sources else None
+    workdir_p = Path(args.workdir) if args.workdir else None
+    if args.dry_run:
+        plan = build_audio_mix_plan(
+            video=video_p,
+            clips_manifest_path=manifest_p,
+            speech_path=speech_p,
+            cue_path=cue_p,
+            shot_sources_path=ss_p,
+            workdir=workdir_p,
+            allow_bgm_overlay=bool(args.allow_bgm_overlay),
+        )
+        out: dict[str, Any] = {
+            "dry_run": True,
+            "duration_sec": round(plan.output_duration_sec, 6),
+            "bgm_cues": plan.bgm_count,
+            "l_cuts": plan.lcut_count,
+            "has_subtitle": plan.has_subtitle,
+            "inputs": plan.command_inputs,
+            "filter_graph": plan.filter_graph,
+            "warnings": plan.warnings,
+        }
+        lines = [
+            f"mix-audio dry-run OK: duration={out['duration_sec']}s bgm_cues={out['bgm_cues']} l_cuts={out['l_cuts']}"
+        ]
+        for w in plan.warnings:
+            lines.append(f"WARN: {w}")
+        common._emit(out, as_json=args.json, text="\n".join(lines))
+        return 0
+    if not args.output:
+        raise MixError("--output is required unless --dry-run is specified")
+    res = run_audio_mix(
+        video=video_p,
+        clips_manifest=manifest_p,
+        speech=speech_p,
+        audio_cue=cue_p,
+        output=Path(args.output),
+        shot_sources=ss_p,
+        workdir=workdir_p,
+        overwrite=bool(args.overwrite),
+        allow_bgm_overlay=bool(args.allow_bgm_overlay),
+    )
+    lines = [
+        f"mix-audio OK: {res['output']} ({res['duration_sec']}s, video_packets={res['video_packets']}, "
+        f"bgm_cues={res['bgm_cues']}, l_cuts={res['l_cuts']}, loudnorm_bypassed={res['loudnorm_bypassed']})"
+    ]
+    for w in res.get("warnings") or []:
+        lines.append(f"WARN: {w}")
+    common._emit(res, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def _resolve_lock_voice_targets(
+    proj: dict[str, Any],
+    source_shot: dict[str, Any],
+    *,
+    to_shots_raw: str | None,
+    speaker_raw: str | None,
+) -> list[dict[str, Any]]:
+    targets: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _add(s: dict[str, Any]) -> None:
+        sid = s["id"]
+        if sid not in seen_ids:
+            seen_ids.add(sid)
+            targets.append(s)
+
+    if to_shots_raw:
+        tokens = [t.strip() for t in to_shots_raw.split(",") if t.strip()]
+        for tok in tokens:
+            _add(common._find_shot(proj, tok))
+
+    if speaker_raw:
+        spk = speaker_raw.strip().lower()
+        asset_names = {
+            a["id"]: str(a.get("name") or "").strip().lower()
+            for a in (proj.get("assets") or [])
+            if a.get("kind") == "character"
+        }
+        for s in proj.get("shots") or []:
+            if not s.get("included", True) or s.get("mode") != "r2v":
+                continue
+            dlg = str(s.get("dialogue_text") or "").strip().lower()
+            dlg_match = (
+                dlg.startswith(f"{spk}:")
+                or dlg.startswith(f"{spk}：")
+                or f"{spk}:" in dlg
+                or f"{spk}：" in dlg
+                or (bool(dlg) and spk in dlg.split(":", 1)[0].split("：", 1)[0])
+            )
+            asset_match = any(spk in asset_names.get(aid, "") for aid in (s.get("asset_ids") or []))
+            if dlg_match or asset_match:
+                _add(s)
+
+    if (to_shots_raw or speaker_raw) and source_shot["id"] in seen_ids:
+        pass
+    return targets
+
+
+def cmd_lock_voice(args: argparse.Namespace) -> int:
+    to_shots_raw = getattr(args, "to_shots", None)
+    speaker_raw = getattr(args, "speaker", None)
+    if args.apply_all_r2v and (to_shots_raw or speaker_raw):
+        raise StudioClientError("Cannot combine --apply-all-r2v with --to-shots or --speaker.")
+
+    payload: dict[str, Any] = {
+        "apply_to_other_shots": bool(args.apply_all_r2v),
+        "max_sec": float(args.max_sec),
+    }
+    start_sec_arg = getattr(args, "start_sec", None)
+    if start_sec_arg is not None:
+        payload["start_sec"] = float(start_sec_arg)
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        targets = _resolve_lock_voice_targets(proj, shot, to_shots_raw=to_shots_raw, speaker_raw=speaker_raw)
+        resp = client.extract_voice_ref(shot["id"], payload)
+        applied_ids = list(resp.get("applied_shot_ids") or [])
+        asset_id = (resp.get("asset") or {}).get("id")
+        if targets and asset_id:
+            for t in targets:
+                client.update_shot(t["id"], {"audio_asset_id": asset_id})
+                if t["id"] not in applied_ids:
+                    applied_ids.append(t["id"])
+            resp["applied_shot_ids"] = applied_ids
+            resp["targeted_shot_indices"] = [t["shot_index"] for t in targets]
+    win_note = ""
+    if resp.get("start_sec") is not None:
+        ws = float(resp["start_sec"])
+        we = round(ws + float(resp["duration_sec"]), 2)
+        win_note = f" window={ws:.2f}-{we:.2f}s auto={resp.get('speech_window_auto')}"
+    metrics_note = ""
+    if isinstance(resp.get("metrics"), dict):
+        m = resp["metrics"]
+        if m.get("detector") == "silero_vad_onnx":
+            metrics_note = (
+                f" detector={m.get('detector')}"
+                f" speech={m.get('speech_duration_sec')}s"
+                f" clamped={m.get('max_start_clamped')}"
+            )
+        elif m.get("auto_detected"):
+            metrics_note = (
+                f" detector={m.get('detector') or 'rms_fallback'}"
+                f" peak={m.get('peak_band_rms_db')}dB"
+                f" contrast={m.get('speech_contrast_ratio')}x"
+                f" clamped={m.get('max_start_clamped')}"
+            )
+    lines = [
+        f"Extracted voice ref {resp['asset']['id']} ({resp['duration_sec']}s{win_note}{metrics_note}), applied_shot_ids={resp['applied_shot_ids']}."
+    ]
+    if resp.get("warning"):
+        lines.append(f"WARN: {resp['warning']}")
+    common._emit(resp, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    bgm_offset_sec = float(getattr(args, "bgm_offset_sec", 0.0))
+    if not math.isfinite(bgm_offset_sec) or bgm_offset_sec < 0.0 or bgm_offset_sec > 3600.0:
+        raise StudioClientError("--bgm-offset-sec must be a finite number between 0 and 3600.")
+    bgm_volume_db = float(getattr(args, "bgm_volume_db", -16.0))
+    if not math.isfinite(bgm_volume_db) or bgm_volume_db < -36.0 or bgm_volume_db > 0.0:
+        raise StudioClientError("--bgm-volume-db must be a finite number between -36 and 0.")
+    audio_fade_ms = int(getattr(args, "audio_fade_ms", 60))
+    if audio_fade_ms < 0 or audio_fade_ms > 250:
+        raise StudioClientError("--audio-fade-ms must be an integer between 0 and 250.")
+    bgm_arg = getattr(args, "bgm", None)
+    if bgm_offset_sec > 0.0 and not bgm_arg:
+        raise StudioClientError("--bgm-offset-sec > 0 requires --bgm.")
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        export_payload: dict[str, Any] = {
+            "allow_partial_draft": bool(args.draft),
+            "audio_fade_ms": audio_fade_ms,
+            "normalize_loudness": not bool(getattr(args, "no_loudnorm", False)),
+            "bgm_volume_db": bgm_volume_db,
+            "auto_protect_dialogue": bool(getattr(args, "protect_dialogue", False)),
+        }
+        if bgm_arg:
+            bgm_path = Path(bgm_arg)
+            if bgm_path.is_file():
+                uploaded = client.upload_audio_asset(args.project, bgm_path, name=bgm_path.stem)
+                export_payload["bgm_asset_id"] = uploaded["id"]
+            else:
+                export_payload["bgm_asset_id"] = str(bgm_arg).strip()
+            if bgm_offset_sec > 0.0:
+                export_payload["bgm_offset_sec"] = bgm_offset_sec
+        exp = client.export_reel(args.project, export_payload)
+        out_mp4 = Path(args.out) if args.out else (common._project_work_dir(args, args.project) / "exports" / f"{exp['id']}.mp4")
+        client.download_studio_media(exp["video_url"], out_mp4, verify_video=True)
+
+    runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}
+    res_map: dict[str, list[int]] = {}
+    for s in proj.get("shots") or []:
+        if not s.get("included", True):
+            continue
+        ar = runs_by_id.get(s.get("active_run_id") or "")
+        if ar and ar.get("status") == "succeeded" and ar.get("resolution"):
+            res_key = str(ar["resolution"]).upper()
+            res_map.setdefault(res_key, []).append(int(s["shot_index"]))
+    resolution_warnings: list[str] = []
+    if len(res_map) > 1:
+        detail = ", ".join(f"{k}=shots {sorted(v)}" for k, v in sorted(res_map.items()))
+        resolution_warnings.append(
+            f"Mixed active resolutions detected in export ({detail}); lower-res shots will be upscaled and may look softer."
+        )
+
+    result: dict[str, Any] = {
+        "export_id": exp["id"],
+        "is_draft": exp.get("is_draft"),
+        "is_partial_export": exp.get("is_partial_export", exp.get("is_draft")),
+        "has_draft_clips": exp.get("has_draft_clips"),
+        "resolution_tier": exp.get("resolution_tier") or "unknown",
+        "duration_sec": exp.get("duration_sec"),
+        "width": exp.get("width"),
+        "height": exp.get("height"),
+        "out_mp4": str(out_mp4),
+        "clips_manifest": exp.get("clips_manifest") or [],
+        "resolution_warnings": resolution_warnings,
+        "audio_warnings": exp.get("audio_warnings") or [],
+        "audio_post": exp.get("audio_post") or {},
+    }
+
+    if args.srt or args.burn_subtitles or args.soft_subtitles:
+        srt_path = Path(args.srt) if args.srt else out_mp4.with_suffix(".srt")
+        fb_dialogue = {s["id"]: (s.get("dialogue_text") or "") for s in (proj.get("shots") or [])}
+        srt_info = generate_srt(result["clips_manifest"], srt_path, fallback_dialogue_by_shot=fb_dialogue)
+        result["srt"] = srt_info
+        if args.soft_subtitles:
+            if srt_info["cue_count"] == 0:
+                result["soft_subtitled"] = {"out_mp4": None, "skipped": True, "reason": "no_dialogue_cues"}
+            else:
+                soft_path = out_mp4.with_name(f"{out_mp4.stem}_softsub.mp4")
+                result["soft_subtitled"] = mux_soft_subtitles(out_mp4, srt_path, soft_path)
+        if args.burn_subtitles:
+            if srt_info["cue_count"] == 0:
+                result["burned"] = {"out_mp4": None, "skipped": True, "reason": "no_dialogue_cues"}
+            else:
+                burned_path = out_mp4.with_name(f"{out_mp4.stem}_sub.mp4")
+                result["burned"] = burn_subtitles(out_mp4, srt_path, burned_path, font_path=args.font)
+
+    lines = [
+        f"Exported {out_mp4} ({result['width']}x{result['height']}, {result['duration_sec']}s, "
+        f"partial_export={result['is_partial_export']}, has_draft_clips={result['has_draft_clips']}, "
+        f"tier={result['resolution_tier']})."
+    ]
+    for rw in resolution_warnings:
+        lines.append(f"WARN: {rw}")
+    for aw in result["audio_warnings"]:
+        msg = aw.get("message") if isinstance(aw, dict) else str(aw)
+        lines.append(f"AUDIO WARN: {msg}")
+    if "srt" in result:
+        lines.append(f"SRT: {result['srt']['out_srt']} (cues={result['srt']['cue_count']}, timing={result['srt']['timing_source']})")
+    if "soft_subtitled" in result:
+        ss = result["soft_subtitled"]
+        if ss.get("skipped"):
+            lines.append(f"Soft-subtitled: skipped ({ss.get('reason')})")
+        else:
+            lines.append(f"Soft-subtitled: {ss['out_mp4']} (codec={ss['codec']})")
+    if "burned" in result:
+        bd = result["burned"]
+        if bd.get("skipped"):
+            lines.append(f"Burned: skipped ({bd.get('reason')})")
+        else:
+            lines.append(f"Burned: {bd['out_mp4']} (font={bd['font']})")
+    common._emit(result, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
+    ma = sub.add_parser("mix-audio", parents=[parent], help="$0 offline declarative audio post mixer (zero video re-encoding).")
+    ma.add_argument("--video", required=True, help="Locked-picture single-video-stream MP4.")
+    ma.add_argument("--clips-manifest", required=True, help="Export JSON containing clips_manifest.")
+    ma.add_argument("--speech", required=True, help="speech.json with measured dialogue intervals.")
+    ma.add_argument("--audio-cue", default=None, help="Optional local audio_cue.yaml/json.")
+    ma.add_argument("--shot-sources", default=None, help="Optional JSON/YAML mapping run_id -> relative source MP4 path inside --workdir.")
+    ma.add_argument("--workdir", default=None, help="Boundary directory for all relative media/cue paths (default: clips_manifest parent).")
+    ma.add_argument("--output", default=None, help="Output .mp4 path (must not alias any input).")
+    ma.add_argument("--overwrite", action="store_true", help="Allow atomically replacing an existing output file.")
+    ma.add_argument("--allow-bgm-overlay", action="store_true", help="Allow mixing BGM onto a base video whose manifest says bgm_applied=true.")
+    ma.add_argument("--dry-run", action="store_true", help="Validate inputs and print compiled FFmpeg filter plan without rendering.")
+
+    lv = sub.add_parser("lock-voice", parents=[parent], help="Extract MP3 voice ref from shot (defaults to NOT overwriting other shots).")
+    lv.add_argument("project")
+    lv.add_argument("--shot", required=True)
+    lv.add_argument("--max-sec", type=float, default=5.0)
+    lv.add_argument("--start-sec", type=float, default=None, help="Optional explicit seek start in seconds (default: auto-seek vocal band window).")
+    lv.add_argument("--apply-all-r2v", action="store_true")
+    lv.add_argument("--to-shots", default=None, help="Comma-separated 1-based shot indices or shot IDs to bind audio_asset_id.")
+    lv.add_argument("--speaker", default=None, help="Bind extracted voice ref only to included r2v shots matching this speaker name.")
+
+    ex = sub.add_parser("export", parents=[parent], help="Export reel MP4, optional UTF-8 SRT, and optional CJK subtitle burn-in.")
+    ex.add_argument("project")
+    ex.add_argument("--draft", action="store_true")
+    ex.add_argument("--out", default=None)
+    ex.add_argument("--srt", default=None)
+    ex.add_argument("--soft-subtitles", action="store_true", help="Mux UTF-8 SRT as MP4 mov_text soft subtitles (zero FFmpeg filter dependency).")
+    ex.add_argument("--burn-subtitles", action="store_true")
+    ex.add_argument("--font", default=None)
+    ex.add_argument("--bgm", default=None, help="Local audio file (auto-uploaded as bgm_audio) or existing bgm_audio asset ID.")
+    ex.add_argument("--bgm-volume-db", type=float, default=-16.0, help="Project BGM mix gain in dB (default: -16.0).")
+    ex.add_argument("--bgm-offset-sec", type=float, default=0.0, help="Loop-safe BGM start offset in seconds (0..3600, requires --bgm).")
+    ex.add_argument("--audio-fade-ms", type=int, default=60, help="Per-clip edge fade ms preserving 0ms A/V sync (default: 60).")
+    ex.add_argument("--no-loudnorm", action="store_true", help="Disable EBU R128 loudness normalization (-20 LUFS / -1.5 dBTP).")
+    ex.add_argument("--protect-dialogue", action="store_true", help="Auto-extend trim_end_sec when active speech energy spills past the cut point.")

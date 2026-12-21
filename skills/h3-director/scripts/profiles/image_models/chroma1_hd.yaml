@@ -1,0 +1,38 @@
+id: "chroma1-hd"
+version: "chroma-2026.12.18.1"
+order: 3
+label: "Chroma1-HD（柔光氛围备选）"
+protocol: "comfy_openai"
+response_format: "b64_json"
+
+capabilities:
+  supports_seed: true
+  supports_negative_prompt: true
+  supports_lora: true
+  supports_steps: true
+  supports_sampler: true
+  allow_environment_lora: false
+
+defaults:
+  steps: 24
+  negative_prompt: "smooth airbrushed plastic skin, glossy 3D render, CGI game character, silicone doll, deformed anatomy, extra fingers, extra limbs, mosaic, blur, watermark, text, subtitle"
+
+director_guidance: |
+  Target image engine: Chroma1-HD (24-step atmospheric diffusion with negative prompt support).
+  Write each `prompt_en` as a vivid, concrete single-frame photograph (80–150 words) detailing subject identity, exact garment state, static limb placement, soft directional practical lighting, and authentic unretouched film grain.
+
+compile:
+  strip_legacy_phrases:
+    - "NO Western faces"
+    - "NO ornate European molding"
+    - "NO vintage 90s filter"
+    - "NO plastic CGI look"
+    - "no plastic AI look"
+    - "no glossy AI look"
+  strip_leading_ratio_prefix: false
+  warn_keywords: []
+  character_suffix: "unretouched documentary film photograph, natural skin texture, subtle 35mm film grain"
+  environment_suffix: "unoccupied empty space, unretouched architectural film photograph"
+  no_text_clause: ""
+
+preset_overrides: {}

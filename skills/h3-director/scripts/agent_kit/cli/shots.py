@@ -1,0 +1,702 @@
+"""CLI commands for shot patching, previewing, revising, asset/video generation, and selection."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+from agent_kit.blueprint import TIER_MAP, estimate_shot_cost_usd
+from agent_kit.client import StudioClientError
+from agent_kit.ledger import LedgerError
+
+from . import common
+
+
+def cmd_patch_shot(args: argparse.Namespace) -> int:
+    patch: dict[str, Any] = {}
+    if args.json_patch:
+        raw_patch = common._load_json_object_file(args.json_patch, "--json-patch")
+        unknown_keys = sorted(k for k in raw_patch.keys() if k not in common.ALLOWED_SHOT_PATCH_FIELDS)
+        if unknown_keys:
+            raise StudioClientError(
+                f"Unknown shot patch field(s): {unknown_keys}. Allowed: {sorted(common.ALLOWED_SHOT_PATCH_FIELDS)}"
+            )
+        patch.update(raw_patch)
+
+    framing_id = getattr(args, "framing", None)
+    if framing_id and (args.camera is not None or args.action is not None):
+        raise StudioClientError("Cannot combine --framing with --camera or --action.")
+
+    clear_override = bool(getattr(args, "clear_override", False))
+    expected_updated_at = getattr(args, "expected_updated_at", None)
+    if expected_updated_at is not None:
+        if not math.isfinite(float(expected_updated_at)):
+            raise StudioClientError("--expected-updated-at must be a finite number.")
+        patch["expected_updated_at"] = float(expected_updated_at)
+
+    field_flags = {
+        "title_zh": args.title,
+        "story_beat_zh": args.beat,
+        "duration": args.duration,
+        "camera_zh": args.camera,
+        "start_state_en": args.start,
+        "action_en": args.action,
+        "end_state_en": args.end,
+        "handoff_from_prev": getattr(args, "handoff", None),
+        "dialogue_speaker": args.speaker,
+        "dialogue_text": args.dialogue,
+        "audio_en": args.audio,
+        "music_en": args.music,
+        "mode": args.mode,
+    }
+    for col, val in field_flags.items():
+        if val is not None:
+            patch[col] = val
+
+    if clear_override:
+        patch["prompt_override_en"] = ""
+
+    warnings: list[str] = []
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        if framing_id:
+            from studio_shared.framing_catalog import apply_framing_card_to_shot, load_framing_catalog
+
+            cards = list(load_framing_catalog().get("cards") or [])
+            card = next((c for c in cards if c.get("id") == framing_id), None)
+            if card is None:
+                valid_ids = ", ".join(str(c.get("id")) for c in cards)
+                raise StudioClientError(
+                    f"Unknown framing card id {framing_id!r}. Valid IDs: {valid_ids}"
+                )
+            effective_shot = {**shot, **patch}
+            framing_res = apply_framing_card_to_shot(effective_shot, card)
+            json_clears_override = (
+                "prompt_override_en" in patch
+                and not str(patch.get("prompt_override_en") or "").strip()
+            )
+            if framing_res["has_override"] and not clear_override and not json_clears_override:
+                raise StudioClientError(
+                    f"Shot #{shot['shot_index']} has prompt_override_en set; pass --clear-override to apply framing card {framing_id!r}."
+                )
+            patch["camera_zh"] = framing_res["camera_zh"]
+            patch["action_en"] = framing_res["action_en"]
+            if framing_res["conflicting_motion_hint"]:
+                warnings.append("Existing action_en contains camera motion words; verify consistency with the new framing.")
+            if framing_res["is_fixed_frame_i2v"]:
+                warnings.append("Shot is i2v with fixed first/last frame; framing updates text directive only.")
+            if framing_res["preserved_legacy_body"]:
+                warnings.append("Legacy video_prompt_en body preserved below the new Camera: line.")
+        if args.assets is not None:
+            tokens = [t.strip() for t in args.assets.split(",") if t.strip()]
+            assets = proj.get("assets") or []
+            by_id = {str(a["id"]): str(a["id"]) for a in assets}
+            by_name = {str(a["name"]): str(a["id"]) for a in assets}
+            resolved_ids: list[str] = []
+            for tok in tokens:
+                if tok in by_id:
+                    aid = by_id[tok]
+                elif tok in by_name:
+                    aid = by_name[tok]
+                else:
+                    raise StudioClientError(f"Unknown asset name or ID: {tok!r}")
+                if aid not in resolved_ids:
+                    resolved_ids.append(aid)
+            patch["asset_ids"] = resolved_ids
+        if getattr(args, "video_asset_ids", None) is not None:
+            raw_v = args.video_asset_ids.strip()
+            if not raw_v:
+                patch["video_asset_ids"] = []
+            else:
+                v_tokens = [t.strip() for t in raw_v.split(",") if t.strip()]
+                assets = proj.get("assets") or []
+                rv_assets = [a for a in assets if a.get("kind") == "ref_video"]
+                rv_by_id = {str(a["id"]): str(a["id"]) for a in rv_assets}
+                rv_by_name = {str(a["name"]): str(a["id"]) for a in rv_assets}
+                resolved_vids: list[str] = []
+                for tok in v_tokens:
+                    if tok in rv_by_id:
+                        vid = rv_by_id[tok]
+                    elif tok in rv_by_name:
+                        vid = rv_by_name[tok]
+                    else:
+                        raise StudioClientError(
+                            f"Unknown or non-ref_video asset name/ID: {tok!r}"
+                        )
+                    if vid not in resolved_vids:
+                        resolved_vids.append(vid)
+                patch["video_asset_ids"] = resolved_vids
+        if not patch:
+            raise StudioClientError("Provide at least one field flag, --framing, --clear-override, or --json-patch.")
+        updated = client.update_shot(shot["id"], patch)
+
+    out: dict[str, Any] = {
+        "shot_id": updated["id"],
+        "shot_index": updated["shot_index"],
+        "patched_fields": sorted(patch.keys()),
+        "depth_incremented": False,
+        "shot": updated,
+    }
+    if warnings:
+        out["warnings"] = warnings
+    lines = [f"Patched shot #{updated['shot_index']} fields={out['patched_fields']} (depth unchanged)."]
+    for w in warnings:
+        lines.append(f"WARN: {w}")
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_compile_preview(args: argparse.Namespace) -> int:
+    has_shot = bool(args.shot)
+    has_asset = bool(args.asset)
+    if has_shot == has_asset:
+        raise StudioClientError("Provide exactly one of --shot or --asset.")
+
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        if has_shot:
+            shot = common._find_shot(proj, str(args.shot))
+            payload: dict[str, Any] = {
+                "model": args.model or "MiniMax-H3-Turbo4",
+                "resolution": args.resolution or "480P",
+                "duration": args.duration if args.duration is not None else int(shot.get("duration") or 5),
+                "mode": args.mode or shot.get("mode") or "r2v",
+            }
+            pf = client.preflight_shot(shot["id"], payload)
+            out = {
+                "target": "shot",
+                "shot_id": shot["id"],
+                "shot_index": shot["shot_index"],
+                "ok": pf.get("ok"),
+                "hard_errors": pf.get("hard_errors") or [],
+                "soft_warnings": pf.get("soft_warnings") or [],
+                "estimated_cost_usd": pf.get("estimated_cost_usd"),
+                "prehold_cost_usd": pf.get("prehold_cost_usd"),
+                "ready_refs": pf.get("ready_refs") or [],
+                "ready_videos": pf.get("ready_videos") or [],
+                "ready_audios": pf.get("ready_audios") or [],
+                "final_prompt": pf.get("final_prompt") or "",
+            }
+            common._emit(out, as_json=args.json, text=out["final_prompt"])
+            return 0
+
+        # Asset compile-preview
+        token = str(args.asset).strip()
+        assets = proj.get("assets") or []
+        asset = next(
+            (a for a in assets if str(a["id"]) == token or str(a["name"]) == token),
+            None,
+        )
+        if not asset:
+            raise StudioClientError(f"Asset not found in project: {token!r}")
+        body: dict[str, Any] = {}
+        if args.model:
+            body["model"] = args.model
+        if args.turnaround_json:
+            body["turnaround_4view"] = common._load_json_object_file(
+                args.turnaround_json, "--turnaround-json"
+            )
+        res = client.compile_preview_asset(asset["id"], body)
+        out = {
+            "target": "asset",
+            "asset_id": asset["id"],
+            "name": asset["name"],
+            "model": res.get("model"),
+            "asset_format": res.get("asset_format"),
+            "effective_ratio": res.get("effective_ratio"),
+            "compiled_prompt": res.get("compiled_prompt") or "",
+            "effective_params": res.get("effective_params") or {},
+            "warnings": res.get("warnings") or [],
+        }
+        common._emit(out, as_json=args.json, text=out["compiled_prompt"])
+        return 0
+
+
+def cmd_revise_shot(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        res = client.revise_shot(
+            shot["id"],
+            {
+                "instruction": args.instruction,
+                "dry_run": bool(args.dry_run),
+                "clear_override": bool(getattr(args, "clear_override", False)),
+            },
+        )
+    status = "DRY-RUN (not applied)" if not res.get("applied") else "APPLIED"
+    proposed = res.get("proposed_patch") or {}
+    lines = [
+        f"Revise shot #{shot['shot_index']} [{status}]: {res.get('change_summary_zh')}",
+        f"Proposed fields={sorted(proposed.keys())} duration={proposed.get('duration', shot.get('duration'))}s camera={proposed.get('camera_zh', shot.get('camera_zh'))}",
+    ]
+    common._emit(res, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_assets_gen(args: argparse.Namespace) -> int:
+    prompt_arg = getattr(args, "prompt", None)
+    seed_arg = getattr(args, "seed", None)
+    turnaround_json_arg = getattr(args, "turnaround_json", None)
+
+    if args.all and (turnaround_json_arg or prompt_arg is not None or seed_arg is not None):
+        raise StudioClientError("Cannot combine --all with --turnaround-json, --prompt, or --seed.")
+    if turnaround_json_arg and prompt_arg is not None:
+        raise StudioClientError("Cannot combine --turnaround-json with --prompt (turnaround compiles its own 4-view prompt).")
+    if (turnaround_json_arg or prompt_arg is not None) and not args.asset_id:
+        raise StudioClientError("--turnaround-json and --prompt require an explicit --asset-id.")
+
+    turnaround_spec: dict[str, Any] | None = None
+    if turnaround_json_arg:
+        turnaround_spec = common._load_json_object_file(turnaround_json_arg, "--turnaround-json")
+
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        anchors = [a for a in (proj.get("assets") or []) if a["kind"] in ("character", "environment")]
+        if args.asset_id:
+            found = common._find_asset(proj, args.asset_id)
+            if found.get("kind") not in ("character", "environment"):
+                raise StudioClientError(
+                    f"Asset '{args.asset_id}' has kind={found.get('kind')!r}; assets-gen supports only character/environment."
+                )
+            targets = [found]
+        elif not args.all:
+            targets = [a for a in anchors if not a.get("file_exists")]
+        else:
+            targets = anchors
+
+        results = []
+        for a in targets:
+            payload: dict[str, Any] = {}
+            if turnaround_spec is not None:
+                payload["turnaround_4view"] = turnaround_spec
+                payload["model"] = args.model or "MiniMax-H3-Image"
+            elif args.model:
+                payload["model"] = args.model
+            if prompt_arg is not None:
+                payload["prompt_en"] = prompt_arg
+            if seed_arg is not None:
+                payload["seed"] = int(seed_arg)
+            if args.dry_run:
+                results.append(
+                    {
+                        "asset_id": a["id"],
+                        "name": a["name"],
+                        "kind": a["kind"],
+                        "asset_format": "turnaround_4view" if turnaround_spec is not None else a.get("asset_format"),
+                        "dry_run": True,
+                    }
+                )
+                continue
+            updated = client.generate_asset(a["id"], payload)
+            run = updated.get("current_image_run") or {}
+            results.append(
+                {
+                    "asset_id": updated["id"],
+                    "name": updated["name"],
+                    "image_model": updated.get("image_model"),
+                    "asset_format": updated.get("asset_format"),
+                    "elapsed_sec": updated.get("elapsed_sec"),
+                    "effective_params": run.get("effective_params"),
+                    "image_url": updated.get("image_url"),
+                }
+            )
+
+    tip = "Tip: Do NOT chain-edit H3-Image anchors >10 times or reuse the same seed for i2i."
+    common._emit(
+        {"project_id": args.project, "generated": results, "tip": tip},
+        as_json=args.json,
+        text="\n".join(
+            [f"Generated/planned {len(results)} asset(s):"]
+            + [
+                f"  - {r['name']} ({r['asset_id']}): {r.get('image_model', 'dry-run')} [{r.get('asset_format') or 'standard'}] {r.get('elapsed_sec', '')}"
+                for r in results
+            ]
+            + [tip]
+        ),
+    )
+    return 0
+
+
+def cmd_shot_gen(args: argparse.Namespace) -> int:
+    model, resolution = TIER_MAP[args.tier]
+    ledger = common.get_ledger(args)
+    with common.make_client(args) as client:
+        cfg = client.config()
+        proj = client.get_project(args.project)
+        common._reconcile_ledger(ledger, proj)
+        shot = common._find_shot(proj, args.shot)
+        shot_id = shot["id"]
+        duration = int(args.duration) if args.duration is not None else int(shot["duration"])
+        mode = args.mode or shot["mode"]
+
+        # Block blind retry if server already has live inflight run (always blocked) or
+        # unknown_submit run (blocked unless explicit --force-reroll).
+        force_reroll = bool(getattr(args, "force_reroll", False))
+        for r in proj.get("runs") or []:
+            if r["shot_id"] != shot_id:
+                continue
+            if r["status"] in common.INFLIGHT_RUN_STATES:
+                raise StudioClientError(
+                    f"Shot #{shot['shot_index']} already has run {r['id']} in state '{r['status']}'. "
+                    "Refusing blind resubmit (INV-05)."
+                )
+            if r["status"] == "unknown_submit" and not force_reroll:
+                raise StudioClientError(
+                    f"Shot #{shot['shot_index']} already has run {r['id']} in state 'unknown_submit'. "
+                    "Refusing blind resubmit (INV-05). Verify upstream first, then pass --force-reroll explicitly if safe."
+                )
+
+        # Draft-first gate for final/2k
+        if args.tier in ("final", "2k") and not args.force_skip_draft:
+            has_draft = any(
+                r["shot_id"] == shot_id and r["status"] == "succeeded" and r.get("resolution") == "480P"
+                for r in (proj.get("runs") or [])
+            )
+            if not has_draft:
+                raise LedgerError(
+                    f"Shot #{shot['shot_index']} has no succeeded 480P draft run yet. "
+                    "Run `--tier draft` first (Gate 2), or pass --force-skip-draft explicitly."
+                )
+
+        gen_payload: dict[str, Any] = {
+            "model": model,
+            "resolution": resolution,
+            "duration": duration,
+            "mode": mode,
+        }
+        if force_reroll:
+            gen_payload["force_reroll"] = True
+        expected_shot_updated_at = getattr(args, "expected_updated_at", None)
+        if expected_shot_updated_at is not None:
+            if not math.isfinite(float(expected_shot_updated_at)):
+                raise StudioClientError("--expected-updated-at must be a finite number.")
+            gen_payload["expected_shot_updated_at"] = float(expected_shot_updated_at)
+        pf = client.preflight_shot(shot_id, gen_payload)
+        if not pf.get("ok"):
+            pf_errors = pf.get("hard_errors") or pf.get("errors") or []
+            common._emit(
+                {"ok": False, "preflight": pf},
+                as_json=args.json,
+                text="Preflight failed:\n" + "\n".join(f"ERROR: {e}" for e in pf_errors),
+            )
+            return 1
+
+        est_cost = pf.get("estimated_cost_usd")
+        if est_cost is None or float(est_cost) <= 0:
+            # Cross-check with config pricing table; refuse unknown 0.0 pricing
+            img_count = len(pf.get("ready_refs") or [])
+            fallback_cost = estimate_shot_cost_usd(cfg, model, resolution, duration, img_count)
+            if fallback_cost is None or fallback_cost <= 0:
+                raise LedgerError(
+                    f"Unknown pricing for {model} {resolution}; refusing to submit without a verifiable cost estimate."
+                )
+            est_cost = fallback_cost
+
+        if args.dry_run:
+            pf_warnings = pf.get("soft_warnings") or pf.get("warnings") or []
+            prehold_cost = float(pf.get("prehold_cost_usd") or est_cost)
+            prehold_note = (
+                f" (15s pre-hold=${prehold_cost:.4f})"
+                if prehold_cost > float(est_cost) + 1e-6
+                else ""
+            )
+            common._emit(
+                {
+                    "dry_run": True,
+                    "shot_id": shot_id,
+                    "tier": args.tier,
+                    "model": model,
+                    "resolution": resolution,
+                    "duration": duration,
+                    "estimated_cost_usd": est_cost,
+                    "prehold_cost_usd": prehold_cost,
+                    "preflight_warnings": pf_warnings,
+                },
+                as_json=args.json,
+                text=f"DRY RUN shot #{shot['shot_index']} ({shot_id}): {model} {resolution} {duration}s est=${est_cost:.4f}{prehold_note}",
+            )
+            return 0
+
+        digest_src = json.dumps(
+            {
+                "shot_id": shot_id,
+                "model": model,
+                "resolution": resolution,
+                "duration": duration,
+                "mode": mode,
+                "prompt": pf.get("final_prompt"),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        req_digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:16]
+
+        if force_reroll:
+            ledger.unlock_uncertain_ops(proj["id"], shot_id, reason="explicit_force_reroll")
+
+        prehold_cost = float(pf.get("prehold_cost_usd") or est_cost)
+        budget_reserve_usd = max(float(est_cost), prehold_cost)
+        op = ledger.reserve_generation(
+            project_id=proj["id"],
+            shot_id=shot_id,
+            tier=args.tier,
+            model=model,
+            resolution=resolution,
+            duration=duration,
+            estimated_cost_usd=budget_reserve_usd,
+            max_depth=args.max_depth,
+            budget_usd=args.budget_usd,
+            request_digest=req_digest,
+        )
+
+        gen_payload["idempotency_key"] = op["idempotency_key"]
+        ledger.mark_submitting(op["operation_id"])
+        submit_timeout = 300.0 if (pf.get("ready_videos") or []) else 120.0
+        try:
+            resp = client.generate_shot(shot_id, gen_payload, timeout=submit_timeout)
+        except StudioClientError as exc:
+            if exc.uncertain_submit:
+                ledger.mark_uncertain(op["operation_id"], str(exc))
+                raise StudioClientError(
+                    f"Submission status UNCERTAIN for op={op['operation_id']} (key={op['idempotency_key']}). "
+                    "Do NOT resubmit blindly; run `status` to reconcile."
+                ) from exc
+            ledger.update_operation_status(op["operation_id"], "failed", error_message=str(exc))
+            raise
+
+        run = resp["run"]
+        dedup = bool(resp.get("deduplicated"))
+        ledger.mark_acknowledged(op["operation_id"], run["id"], deduplicated=dedup)
+
+        final_run = run
+        if args.wait and run.get("status") not in common.TERMINAL_RUN_STATES:
+            deadline = time.time() + max(5, args.timeout_sec)
+            while time.time() < deadline:
+                time.sleep(max(1.0, args.poll_sec))
+                cur_proj = client.get_project(proj["id"])
+                found = next((r for r in (cur_proj.get("runs") or []) if r["id"] == run["id"]), None)
+                if found:
+                    final_run = found
+                    if found["status"] in common.TERMINAL_RUN_STATES:
+                        ledger.update_operation_status(
+                            op["operation_id"],
+                            found["status"],
+                            run_id=found["id"],
+                            error_message=found.get("error_message"),
+                        )
+                        break
+
+        note = (
+            f"Remember: if you prefer this run over the currently selected one, run "
+            f"`studio select-run {proj['id']} --shot {shot['shot_index']} --run {final_run['id']}`."
+        )
+        out = {
+            "project_id": proj["id"],
+            "shot_index": shot["shot_index"],
+            "shot_id": shot_id,
+            "operation_id": op["operation_id"],
+            "depth": op["depth"],
+            "deduplicated": dedup,
+            "run": {
+                "id": final_run["id"],
+                "status": final_run["status"],
+                "model": final_run.get("model"),
+                "resolution": final_run.get("resolution"),
+                "elapsed_sec": final_run.get("elapsed_sec"),
+                "estimated_cost_usd": final_run.get("estimated_cost_usd"),
+                "error_message": final_run.get("error_message"),
+            },
+            "note": note,
+        }
+        common._emit(
+            out,
+            as_json=args.json,
+            text=f"Shot #{shot['shot_index']} run={final_run['id']} status={final_run['status']} depth={op['depth']}/{args.max_depth} dedup={dedup}\n{note}",
+        )
+        return 0 if final_run["status"] in ("succeeded", "queued", "running", "submitting", "downloading") else 1
+
+
+def cmd_select_run(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        run = common._pick_run_for_shot(proj, shot, args.run)
+        if not run or run["status"] != "succeeded":
+            raise StudioClientError(f"Run '{args.run}' is not a succeeded run on shot #{shot['shot_index']}.")
+        updated = client.update_shot(shot["id"], {"active_run_id": run["id"]})
+        warns = common._downstream_continuity_warnings(proj, shot)
+    out = {"shot_id": shot["id"], "shot_index": shot["shot_index"], "active_run_id": updated["active_run_id"], "warnings": warns}
+    lines = [f"Selected run {updated['active_run_id']} for shot #{shot['shot_index']} ({shot['id']})."] + [f"WARN: {w}" for w in warns]
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_continue_frame(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        resp = client.use_prev_last_frame(shot["id"])
+    common._emit(
+        resp,
+        as_json=args.json,
+        text=f"Shot #{shot['shot_index']} switched to i2v with extracted frame asset {resp['asset']['id']}.",
+    )
+    return 0
+
+
+def cmd_upload_video(args: argparse.Namespace) -> int:
+    vid_path = Path(args.video_path)
+    if not vid_path.is_file():
+        raise StudioClientError(f"Video file not found: {vid_path}")
+    name = (args.name or "").strip() or vid_path.stem
+    role_note = (args.role_note or "").strip()
+    bound_shot_ids: list[str] = []
+    with common.make_client(args) as client:
+        asset = client.upload_video_asset(args.project, vid_path, name=name, role_note=role_note)
+        if args.bind_shots:
+            proj = client.get_project(args.project)
+            tokens = [t.strip() for t in args.bind_shots.split(",") if t.strip()]
+            for tok in tokens:
+                shot = common._find_shot(proj, tok)
+                cur_vids = list(shot.get("video_asset_ids") or [])
+                if asset["id"] not in cur_vids:
+                    cur_vids.append(asset["id"])
+                client.update_shot(shot["id"], {"video_asset_ids": cur_vids})
+                bound_shot_ids.append(shot["id"])
+    out = {
+        "asset": asset,
+        "bound_shot_ids": bound_shot_ids,
+    }
+    bind_note = f", bound_shots={len(bound_shot_ids)}" if bound_shot_ids else ""
+    common._emit(
+        out,
+        as_json=args.json,
+        text=(
+            f"Uploaded ref_video {asset['id']} ({asset.get('name')}, "
+            f"dur={asset.get('duration_sec')}s{bind_note})."
+        ),
+    )
+    return 0
+
+
+def cmd_set_included(args: argparse.Namespace, value: bool) -> int:
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = common._find_shot(proj, args.shot)
+        updated = client.update_shot(shot["id"], {"included": value})
+        warns = common._downstream_continuity_warnings(proj, shot) if not value else []
+    out = {"shot_id": updated["id"], "shot_index": updated["shot_index"], "included": updated["included"], "warnings": warns}
+    lines = [f"Shot #{updated['shot_index']} included={updated['included']}."] + [f"WARN: {w}" for w in warns]
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
+    ps = sub.add_parser("patch-shot", parents=[parent], help="$0 surgical field-level shot patch (no full blueprint re-import, depth unchanged).")
+    ps.add_argument("project")
+    ps.add_argument("--shot", required=True)
+    ps.add_argument("--title", default=None)
+    ps.add_argument("--beat", default=None)
+    ps.add_argument("--duration", type=int, default=None)
+    ps.add_argument("--camera", default=None)
+    ps.add_argument("--start", default=None)
+    ps.add_argument("--action", default=None)
+    ps.add_argument("--end", default=None)
+    ps.add_argument("--handoff", default=None, help="Continuity handoff from previous shot end frame.")
+    ps.add_argument("--speaker", default=None)
+    ps.add_argument("--dialogue", default=None)
+    ps.add_argument("--audio", default=None)
+    ps.add_argument("--music", default=None)
+    ps.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
+    ps.add_argument("--assets", default=None, help="Comma-separated asset names or IDs.")
+    ps.add_argument(
+        "--video-asset-ids",
+        default=None,
+        help="Comma-separated ref_video asset IDs or names (empty string clears).",
+    )
+    ps.add_argument("--framing", default=None, help="Apply a framing card ID from framing-catalog (updates camera_zh and Camera: line).")
+    ps.add_argument("--clear-override", action="store_true", help="Clear prompt_override_en (required when applying --framing over an override).")
+    ps.add_argument("--expected-updated-at", type=float, default=None, help="CAS optimistic concurrency guard matching shot.updated_at.")
+    ps.add_argument("--json-patch", default=None, help="Optional JSON file containing partial ShotUpdate fields.")
+
+    cp = sub.add_parser(
+        "compile-preview",
+        parents=[parent],
+        help="$0 dry-run preview of compiled prompt_sent (shot) or image prompt (asset).",
+    )
+    cp.add_argument("project")
+    cp.add_argument("--shot", default=None, help="Shot index or ID to preflight.")
+    cp.add_argument("--asset", default=None, help="Asset ID or name to compile-preview.")
+    cp.add_argument("--model", default=None)
+    cp.add_argument("--resolution", default=None)
+    cp.add_argument("--duration", type=int, default=None)
+    cp.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
+    cp.add_argument("--turnaround-json", default=None, help="Optional JSON file for turnaround_4view spec.")
+
+    rs = sub.add_parser("revise-shot", parents=[parent], help="Optional cloud 27B single-shot rewrite from plain-language instruction.")
+    rs.add_argument("project")
+    rs.add_argument("--shot", required=True)
+    rs.add_argument("--instruction", required=True)
+    rs.add_argument("--dry-run", action="store_true", help="Preview proposed patch without modifying the project.")
+    rs.add_argument("--clear-override", action="store_true", help="Clear existing prompt_override_en so the rewrite takes effect.")
+
+    ag = sub.add_parser("assets-gen", parents=[parent], help="Generate anchor images serially (defaults to --only-missing).")
+    ag.add_argument("project")
+    ag.add_argument("--asset-id", default=None, help="Target asset ID or exact name.")
+    ag.add_argument("--model", default=None)
+    ag.add_argument("--prompt", default=None, help="Override prompt_en for the target asset (requires --asset-id).")
+    ag.add_argument("--seed", type=int, default=None, help="Optional fixed seed (single/missing mode only).")
+    ag.add_argument("--turnaround-json", default=None, help="JSON file for 16:9 4-view turnaround generation (requires --asset-id).")
+    ag.add_argument("--all", action="store_true")
+    ag.add_argument("--dry-run", action="store_true")
+
+    sg = sub.add_parser("shot-gen", parents=[parent], help="Submit a shot generation with budget, depth, and idempotency guards.")
+    sg.add_argument("project")
+    sg.add_argument("--shot", required=True, help="Shot index (1-based) or shot_id")
+    sg.add_argument("--tier", choices=("draft", "final", "2k"), default="draft")
+    sg.add_argument("--duration", type=int, default=None)
+    sg.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
+    sg.add_argument("--max-depth", type=int, default=3)
+    sg.add_argument("--budget-usd", type=float, default=5.0)
+    sg.add_argument("--force-skip-draft", action="store_true")
+    sg.add_argument("--force-reroll", action="store_true", help="Explicitly bypass unknown_submit guard after manual verification.")
+    sg.add_argument("--expected-updated-at", type=float, default=None, help="CAS guard matching shot.updated_at.")
+    sg.add_argument("--wait", action="store_true")
+    sg.add_argument("--poll-sec", type=float, default=5.0)
+    sg.add_argument("--timeout-sec", type=float, default=360.0)
+    sg.add_argument("--dry-run", action="store_true")
+
+    sr = sub.add_parser("select-run", parents=[parent], help="Explicitly select active succeeded run for a shot.")
+    sr.add_argument("project")
+    sr.add_argument("--shot", required=True)
+    sr.add_argument("--run", required=True)
+
+    cf = sub.add_parser("continue-frame", parents=[parent], help="Extract previous included shot tail frame and switch this shot to i2v.")
+    cf.add_argument("project")
+    cf.add_argument("--shot", required=True)
+
+    uv = sub.add_parser("upload-video", parents=[parent], help="Upload a 2-15s motion/blocking reference video (ref_video) for H3 Ref2VA.")
+    uv.add_argument("project")
+    uv.add_argument("video_path")
+    uv.add_argument("--name", default=None)
+    uv.add_argument("--role-note", default="")
+    uv.add_argument("--bind-shots", default=None, help="Comma-separated 1-based shot indices or shot IDs to attach video_asset_ids.")
+
+    si = sub.add_parser("set-included", parents=[parent], help="Include or skip a shot in export/continuity.")
+    si.add_argument("project")
+    si.add_argument("--shot", required=True)
+    si.add_argument("--value", choices=("true", "false"), required=True)
+
+    sk = sub.add_parser("skip", parents=[parent], help="Alias for set-included --value false.")
+    sk.add_argument("project")
+    sk.add_argument("--shot", required=True)
+
+    inc = sub.add_parser("include", parents=[parent], help="Alias for set-included --value true.")
+    inc.add_argument("project")
+    inc.add_argument("--shot", required=True)

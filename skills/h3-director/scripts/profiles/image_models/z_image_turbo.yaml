@@ -1,0 +1,54 @@
+id: "z-image-turbo"
+version: "zit-2026.12.18.1"
+order: 2
+label: "Z-Image-Turbo（特化备选 · 4090 快出/双人亲密 ~12s）"
+protocol: "comfy_openai"
+response_format: "b64_json"
+
+capabilities:
+  supports_seed: true
+  supports_negative_prompt: false
+  supports_lora: true
+  supports_steps: true
+  supports_sampler: true
+  allow_environment_lora: false
+
+defaults:
+  steps: 8
+
+director_guidance: |
+  Target image engine: Z-Image-Turbo (6B S3-DiT + Qwen3-4B, 8–10 steps, CFG=0).
+  Write each `prompt_en` as dense, concrete frozen-snapshot noun phrases (60–120 words) ordered in 5 parts:
+  1) Subject identity (concrete age, styling, stray flyaway hairs, natural skin texture with visible pores).
+  2) Exact clothing/undress state and held prop.
+  3) Static frozen pose with explicit limb placement (left hand, right hand, torso angle, legs — never sequential motion verbs).
+  4) Physical setting and practical lighting sources.
+  5) Camera framing, focal length, aperture, and candid 35mm film grain (for 9:16 vertical portraits, prefer medium or three-quarter shot).
+  Strictly positive phrasing only (no "NO ..." negative tags, no quality buzzword soup).
+
+compile:
+  strip_legacy_phrases:
+    - "NO Western faces"
+    - "NO ornate European molding"
+    - "NO vintage 90s filter"
+    - "NO plastic CGI look"
+    - "no plastic AI look"
+    - "no glossy AI look"
+  strip_leading_ratio_prefix: false
+  warn_keywords:
+    - pattern: "\\b(NO\\s+[A-Z][a-z]+|no\\s+extra\\s+fingers)\\b"
+      message: "Z-Image-Turbo (CFG=0) 不支持负向提示词，正文里的否定短语容易反向激活目标元素。"
+  character_suffix: "natural skin texture with visible pores, stray flyaway hairs, candid 35mm film grain"
+  environment_suffix: "unoccupied empty architectural space, crisp geometry, candid 35mm film grain"
+  no_text_clause: ""
+
+preset_overrides:
+  adult_cn_explicit:
+    character:
+      # Baseline 04 C-arm winner (10 steps euler/beta, single PornMaster LoRA @ 0.9)
+      lora: "zit_pornmaster_nsfw.safetensors"
+      lora_strength: 0.9
+      steps: 10
+      sampler_name: "euler"
+      scheduler: "beta"
+    environment: {}
