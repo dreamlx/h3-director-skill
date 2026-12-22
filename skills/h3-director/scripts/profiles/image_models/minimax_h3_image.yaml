@@ -1,5 +1,5 @@
 id: "MiniMax-H3-Image"
-version: "h3-img-2026.12.21.1"
+version: "h3-img-2026.12.22.1"
 order: 1
 label: "MiniMax-H3-Image（默认 · 电影质感无审 ~25s）"
 protocol: "h3_v1_strict"
@@ -18,11 +18,11 @@ defaults: {}
 director_guidance: |
   Target default image engine: MiniMax-H3-Image (33B DiT + Qwen3-VL-32B, 6-step CFG=1.0).
   Write each `prompt_en` as ONE coherent, literal natural-English descriptive paragraph (100–200 words, NEVER comma-separated SDXL tag soup):
-  1) Medium & framing first (e.g., candid 50mm documentary still photograph, medium three-quarter shot at eye level).
+  1) Medium & framing first (e.g., 85mm cinema portrait lens, medium three-quarter shot at eye level; keep full/three-quarter framable composition for characters and avoid flat ID-photo frontal lighting).
   2) Spatial layout & exact count (for `character`: explicitly one person alone in frame; for `environment`: explicitly an unoccupied empty space).
-  3) Subject appearance, exact garment/undress state, held prop, and static frozen body geometry (describe concrete spatial positions of hands, torso, and props rather than vague adjectives or sequential motion verbs).
+  3) Subject appearance, exact garment/undress state, held prop, and static frozen body geometry (for `character`: emphasize sculpted bone structure, modern salon styling, and flattering pose; describe concrete spatial positions of hands, torso, and props rather than vague adjectives or sequential motion verbs).
   4) Setting, foreground/background placement, and ONE clear primary practical light source (avoid conflicting light curves or HDR buzzwords).
-  5) Restrained, realistic surface material and balanced color tone (avoid over-saturation buzzwords such as "photorealistic", "8K", "masterpiece", "subsurface scattering", "heavy grain", or unprompted "flushed" redness unless story-critical).
+  5) Lighting, surface material, and balanced color tone: use flattering soft directional key light with subtle rim light and clean healthy natural skin (avoid over-saturation buzzwords such as "photorealistic", "8K", "masterpiece", "subsurface scattering", "heavy grain", or unprompted "flushed" redness unless story-critical).
   6) Use strictly positive visual statements (NEVER write "NO ..." / "avoid ..."; if describing literal in-scene text inside JSON strings, use single quotes or Chinese quotes 「」 rather than unescaped ASCII double quotes).
 
 compile:

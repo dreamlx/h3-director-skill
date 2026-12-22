@@ -2,12 +2,63 @@
 from __future__ import annotations
 
 import argparse
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
 from agent_kit.client import StudioClientError
 
 from . import common
+
+MAX_BRIEF_FILE_BYTES = 64 * 1024  # 64 KB cap for explicit --director-brief @file
+
+
+def _read_director_brief_arg(raw_val: str) -> str:
+    """Resolve --director-brief <text|@file> with strict regular-file, <=64 KB, and UTF-8 checks."""
+    if not raw_val.startswith("@"):
+        return raw_val
+    file_part = raw_val[1:]
+    if not file_part:
+        raise StudioClientError("--director-brief @file requires a non-empty file path.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(file_part, flags)
+    except OSError as exc:
+        raise StudioClientError(
+            f"Cannot open --director-brief file {file_part!r} (must be an existing regular file, not a symlink): {exc}"
+        ) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise StudioClientError(
+                f"--director-brief file {file_part!r} must be a regular file."
+            )
+        if st.st_size > MAX_BRIEF_FILE_BYTES:
+            raise StudioClientError(
+                f"--director-brief file {file_part!r} exceeds {MAX_BRIEF_FILE_BYTES} bytes limit ({st.st_size} bytes)."
+            )
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_BRIEF_FILE_BYTES:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > MAX_BRIEF_FILE_BYTES:
+            raise StudioClientError(
+                f"--director-brief file {file_part!r} exceeds {MAX_BRIEF_FILE_BYTES} bytes limit."
+            )
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StudioClientError(
+            f"--director-brief file {file_part!r} must be valid UTF-8: {exc}"
+        ) from exc
 
 
 def _find_bound_shots_for_asset(proj: dict[str, Any], asset_id: str) -> list[dict[str, Any]]:
@@ -62,6 +113,17 @@ def cmd_project(args: argparse.Namespace) -> int:
             )
             return 0
 
+        if action == "rewrite-context":
+            ctx = client.get_project_rewrite_context(args.project)
+            lines = [
+                f"Rewrite context for {ctx.get('project_id')} (updated_at={ctx.get('updated_at')})",
+                f"  plan_source={ctx.get('plan_source')} brief_is_stale={ctx.get('brief_is_stale')}",
+                f"  current_raw_story_digest={ctx.get('current_raw_story_digest')} brief_source_digest={ctx.get('brief_source_digest')}",
+                f"  style_presets={len(ctx.get('style_presets') or [])} allowed_ratios={ctx.get('allowed_ratios')}",
+            ]
+            common._emit(ctx, as_json=args.json, text="\n".join(lines))
+            return 0
+
         if action == "update":
             story = common._read_optional_story(args.story, args.story_file)
             payload = {}
@@ -71,10 +133,18 @@ def cmd_project(args: argparse.Namespace) -> int:
                 payload["raw_story"] = story
             if args.director_notes is not None:
                 payload["director_notes"] = args.director_notes
+            if args.director_brief is not None:
+                payload["director_brief"] = _read_director_brief_arg(args.director_brief)
+            if args.brief_source_digest is not None:
+                payload["brief_source_digest"] = args.brief_source_digest or None
+            if args.plan_source is not None:
+                payload["plan_source"] = args.plan_source
             if args.style is not None:
                 payload["style_preset"] = args.style
             if args.ratio is not None:
                 payload["ratio"] = args.ratio
+            if args.expected_updated_at is not None:
+                payload["expected_updated_at"] = args.expected_updated_at
             if not payload:
                 raise StudioClientError("Provide at least one field to update on the project.")
             updated = client.update_project(args.project, payload)
@@ -298,14 +368,21 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pj_c.add_argument("--style", default=None)
     pj_c.add_argument("--ratio", default=None)
 
-    pj_u = pj_sub.add_parser("update", parents=[parent], help="Update project metadata/story.")
+    pj_rc = pj_sub.add_parser("rewrite-context", parents=[parent], help="Read $0 rewrite context (digest, styles, ratios, updated_at).")
+    pj_rc.add_argument("project")
+
+    pj_u = pj_sub.add_parser("update", parents=[parent], help="Update project metadata/story/dual-draft fields.")
     pj_u.add_argument("project")
     pj_u.add_argument("--title", default=None)
     pj_u.add_argument("--story", default=None)
     pj_u.add_argument("--story-file", default=None)
     pj_u.add_argument("--director-notes", default=None)
+    pj_u.add_argument("--director-brief", default=None, help="Director intent brief text or @path (regular UTF-8 file <= 64 KB).")
+    pj_u.add_argument("--brief-source-digest", default=None)
+    pj_u.add_argument("--plan-source", choices=("raw", "brief"), default=None)
     pj_u.add_argument("--style", default=None)
     pj_u.add_argument("--ratio", default=None)
+    pj_u.add_argument("--expected-updated-at", type=float, default=None)
 
     pj_dup = pj_sub.add_parser("duplicate", parents=[parent], help="Duplicate project preserving ready anchors.")
     pj_dup.add_argument("project")

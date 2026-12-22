@@ -1,7 +1,9 @@
 """Hardened HTTP client for ai4all-studio (no plaintext CLI key, origin-pinned auth, verified downloads)."""
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,15 @@ from .media_tools import probe_media
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ALLOWED_MEDIA_PREFIXES = ("/api/media/", "/api/exports/")
+_ALLOWED_INTENT_RATIOS = ("9:16", "16:9", "21:9", "1:1")
+_CTRL_KEEP_NL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def compute_brief_source_digest(raw_story: str) -> str:
+    """Match backend compute_brief_source_digest: SHA-256 hex[:16] of sanitize_text(raw_story).strip()."""
+    normalized = (raw_story or "").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _CTRL_KEEP_NL_RE.sub("", normalized).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
 def redact_secret(text: str, secret: str | None) -> str:
@@ -210,6 +221,35 @@ class StudioClient:
         return self._request_json(
             "GET", f"/api/projects/{self._seg(project_id, 'project_id')}", require_auth=True
         )
+
+    def get_project_rewrite_context(self, project_id: str) -> dict[str, Any]:
+        """Compose $0 rewrite context from a single project read + config + tenant style presets."""
+        proj = self.get_project(project_id)
+        cfg = self.config()
+        custom_presets = self.list_style_presets()
+        builtins = list(cfg.get("style_presets") or [])
+        style_presets = [
+            {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "recommended_ratio": p.get("recommended_ratio"),
+            }
+            for p in [*builtins, *custom_presets]
+        ]
+        raw_story = str(proj.get("raw_story") or "")
+        return {
+            "project_id": proj.get("id"),
+            "updated_at": proj.get("updated_at"),
+            "raw_story": raw_story,
+            "director_notes": str(proj.get("director_notes") or ""),
+            "current_raw_story_digest": compute_brief_source_digest(raw_story),
+            "brief_source_digest": proj.get("brief_source_digest"),
+            "brief_is_stale": bool(proj.get("brief_is_stale")),
+            "director_brief": proj.get("director_brief"),
+            "plan_source": proj.get("plan_source") or "raw",
+            "style_presets": style_presets,
+            "allowed_ratios": list(_ALLOWED_INTENT_RATIOS),
+        }
 
     def update_project(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request_json(

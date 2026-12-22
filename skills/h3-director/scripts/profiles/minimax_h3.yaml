@@ -1,7 +1,7 @@
 profile:
   model: MiniMax-H3
   version: "2026-12-19-v0.2.8"
-  style_version: "styles-2026.12.19.1"
+  style_version: "styles-2026.12.22.1"
   description: "Empirical profile verified by Baseline 04 Arm E (MiniMax-H3-Image uncensored V1 anchors -> H3 r2v)"
 
 official_limits:
@@ -72,8 +72,8 @@ style_presets:
     recommended_ratio: "9:16"
     name: "现代华人都市写实"
     badge: "默认推荐"
-    description: "上海/深圳高端现代都市质感，自然东亚五官与真实肌理，现代电影摄影，杜绝欧美与古早影楼风。"
-    image_style_en: "Contemporary urban China (Shanghai/Shenzhen) modern luxury realism, authentic East Asian facial features, natural unretouched skin with subtle pores, contemporary minimalist fashion, clean architectural interiors, moody realistic practical lighting"
+    description: "上海/深圳高端现代都市精品剧选角质感，立体精致东亚骨相与干净通透自然肤质，柔和定向主光加轮廓光，杜绝证件照平光与古早影楼风。"
+    image_style_en: "Contemporary urban China (Shanghai/Shenzhen) prestige drama lead casting, sculpted refined East Asian facial features, modern salon styling, clean healthy natural skin, flattering soft directional key light with subtle rim light, contemporary minimalist fashion, clean architectural interiors, cinema portrait lighting"
     environment_style_en: "Contemporary urban China (Shanghai/Shenzhen) modern luxury interior or cityscape, unoccupied empty architectural space, clean contemporary minimalist concrete glass and warm wood geometry, realistic practical lighting and natural shadows"
     video_style_en: "Contemporary Chinese modern urban drama cinematography, 35mm cinema lens, natural East Asian skin texture, shallow depth of field, film grain, authentic modern Chinese urban setting, no text or subtitles burned in"
 
@@ -81,10 +81,10 @@ style_presets:
     recommended_ratio: "9:16"
     name: "现代华人写实·成人向"
     badge: "无审高尺度"
-    description: "现代华人写实电影质感，不回避裸露、亲密或暴力细节，真实肤质与胶片质感，适配成人剧情与硬核冲突。"
-    image_style_en: "Contemporary urban China live-action realism, authentic East Asian facial features, natural unretouched skin texture with subtle pores and realistic proportions, candid on-location practical lighting, unretouched documentary realism"
+    description: "现代华人精品剧写实选角质感，立体精致五官与自然通透肤质，不回避裸露、亲密或暴力细节，适配成人剧情与硬核冲突。"
+    image_style_en: "Contemporary urban China live-action prestige drama realism, attractive refined East Asian facial features, natural healthy luminous skin texture, flattering directional practical key light with subtle rim light, authentic adult cinema atmosphere"
     environment_style_en: "Contemporary urban China realistic architectural location, unoccupied empty room or space, practical on-location lighting with natural shadow falloff, crisp architectural geometry, unretouched documentary realism"
-    video_style_en: "Contemporary Chinese adult drama cinematography, 85mm telephoto compression, subsurface-accurate skin with visible pores and natural sheen, natural body physics and breathing, micro jitter of real handheld camera, shallow depth of field, heavy film grain, explicit uncensored live-action realism, no subtitles"
+    video_style_en: "Contemporary Chinese adult drama cinematography, 85mm telephoto compression, subsurface-accurate skin with natural healthy skin texture and natural sheen, natural body physics and breathing, micro jitter of real handheld camera, shallow depth of field, subtle 35mm cinema film grain, explicit uncensored live-action realism, no subtitles"
 
   - id: hk_cinema_noir
     recommended_ratio: "16:9"
@@ -118,7 +118,7 @@ style_presets:
     name: "现代欧美写实电影"
     badge: "海外通用"
     description: "当代欧美院线写实摄影风格，适合纯英文区海外受众题材。"
-    image_style_en: "Contemporary Western A24 indie cinema realism, natural unretouched skin texture, modern minimalist urban architecture, natural practical lighting, authentic candid photography"
+    image_style_en: "Contemporary Western prestige cinema lead casting, refined natural features, flattering soft key lighting with subtle rim light, clean natural skin, modern minimalist urban architecture"
     environment_style_en: "Contemporary Western A24 indie cinema location, unoccupied empty modern interior or urban exterior, natural practical daylight or tungsten lighting, grounded architectural realism, authentic candid photography"
     video_style_en: "Contemporary Western cinema live-action cinematography, 35mm lens, natural skin and lighting, subtle camera movement, no subtitles"
 
@@ -127,6 +127,6 @@ style_presets:
     name: "雨夜意境武侠"
     badge: "东方写意"
     description: "冷月青灰与单盏暖纸灯笼对撞，竹林、湿石阶与黑漆刀鞘写意蓄势，拒绝霓虹与高速套招。"
-    image_style_en: "Poetic Chinese rain-night wuxia cinema aesthetic, contemporary prestige East Asian film realism, cool moonlight cyan-gray fill with single warm paper-lantern key light, wet bamboo and dark lacquer textures, natural unretouched skin with subtle rain sheen, 35mm Kodak grain, authentic live-action photography, no neon"
+    image_style_en: "Poetic Chinese rain-night wuxia cinema aesthetic, contemporary prestige East Asian film realism, cool moonlight cyan-gray fill with single warm paper-lantern key light, wet bamboo and dark lacquer textures, natural healthy skin with subtle rain sheen, 35mm Kodak grain, authentic live-action photography, no neon"
     environment_style_en: "Unoccupied poetic Chinese rain-night wuxia architectural courtyard or stone stair exterior, wet dark stone steps, mist-wrapped bamboo grove, glowing warm paper lantern against cool moonlight drizzle, black lacquer surfaces, 35mm cinema realism, no neon, no modern signage"
     video_style_en: "Poetic Chinese rain-night wuxia cinematography, anamorphic 35mm film grain, cool cyan-gray moonlight and single warm paper-lantern contrast, fine continuous drizzle, restrained stillness and slow deliberate movement, natural East Asian realism, no neon, no CGI energy beams, no subtitles"

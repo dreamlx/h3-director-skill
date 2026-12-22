@@ -188,6 +188,13 @@ def cmd_export(args: argparse.Namespace) -> int:
     bgm_arg = getattr(args, "bgm", None)
     if bgm_offset_sec > 0.0 and not bgm_arg:
         raise StudioClientError("--bgm-offset-sec > 0 requires --bgm.")
+    dialogue_protection = getattr(args, "dialogue_protection", None)
+    protect_flag = bool(getattr(args, "protect_dialogue", False))
+    if dialogue_protection is not None and protect_flag and dialogue_protection != "extend_picture":
+        raise StudioClientError(
+            f"Conflicting flags: --dialogue-protection {dialogue_protection} cannot be combined with "
+            "--protect-dialogue (which maps to extend_picture). Pass only one."
+        )
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         export_payload: dict[str, Any] = {
@@ -195,8 +202,11 @@ def cmd_export(args: argparse.Namespace) -> int:
             "audio_fade_ms": audio_fade_ms,
             "normalize_loudness": not bool(getattr(args, "no_loudnorm", False)),
             "bgm_volume_db": bgm_volume_db,
-            "auto_protect_dialogue": bool(getattr(args, "protect_dialogue", False)),
         }
+        if dialogue_protection is not None:
+            export_payload["dialogue_protection_mode"] = dialogue_protection
+        elif protect_flag:
+            export_payload["auto_protect_dialogue"] = True
         if bgm_arg:
             bgm_path = Path(bgm_arg)
             if bgm_path.is_file():
@@ -240,6 +250,8 @@ def cmd_export(args: argparse.Namespace) -> int:
         "resolution_warnings": resolution_warnings,
         "audio_warnings": exp.get("audio_warnings") or [],
         "audio_post": exp.get("audio_post") or {},
+        "effective_dialogue_protection_mode": exp.get("effective_dialogue_protection_mode"),
+        "dialogue_post_summary": exp.get("dialogue_post_summary"),
     }
 
     if args.srt or args.burn_subtitles or args.soft_subtitles:
@@ -267,6 +279,20 @@ def cmd_export(args: argparse.Namespace) -> int:
     ]
     for rw in resolution_warnings:
         lines.append(f"WARN: {rw}")
+    dp_summary = result.get("dialogue_post_summary")
+    if isinstance(dp_summary, dict) and int(dp_summary.get("total_dialogue_clips") or 0) > 0:
+        total_dlg = int(dp_summary["total_dialogue_clips"])
+        ok_dlg = (
+            int(dp_summary.get("preserved") or 0)
+            + int(dp_summary.get("repaired_lcut") or 0)
+            + int(dp_summary.get("repaired_extend_picture") or 0)
+        )
+        lines.append(
+            f"Dialogue Post ({result.get('effective_dialogue_protection_mode') or 'off'}): "
+            f"intact={ok_dlg}/{total_dlg} lcut={dp_summary.get('repaired_lcut') or 0} "
+            f"extend={dp_summary.get('repaired_extend_picture') or 0} "
+            f"unresolved={dp_summary.get('unresolved') or 0}"
+        )
     for aw in result["audio_warnings"]:
         msg = aw.get("message") if isinstance(aw, dict) else str(aw)
         lines.append(f"AUDIO WARN: {msg}")
@@ -323,4 +349,14 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ex.add_argument("--bgm-offset-sec", type=float, default=0.0, help="Loop-safe BGM start offset in seconds (0..3600, requires --bgm).")
     ex.add_argument("--audio-fade-ms", type=int, default=60, help="Per-clip edge fade ms preserving 0ms A/V sync (default: 60).")
     ex.add_argument("--no-loudnorm", action="store_true", help="Disable EBU R128 loudness normalization (-20 LUFS / -1.5 dBTP).")
-    ex.add_argument("--protect-dialogue", action="store_true", help="Auto-extend trim_end_sec when active speech energy spills past the cut point.")
+    ex.add_argument(
+        "--dialogue-protection",
+        choices=("off", "extend_picture", "lock_picture_lcut"),
+        default=None,
+        help="Dialogue protection strategy: off | extend_picture | lock_picture_lcut.",
+    )
+    ex.add_argument(
+        "--protect-dialogue",
+        action="store_true",
+        help="Legacy alias mapping to --dialogue-protection extend_picture when --dialogue-protection is omitted.",
+    )

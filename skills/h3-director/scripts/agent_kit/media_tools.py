@@ -415,20 +415,20 @@ def generate_srt(
     out_srt: Path,
     *,
     fallback_dialogue_by_shot: dict[str, str] | None = None,
+    total_reel_ms: int | None = None,
 ) -> dict[str, Any]:
     """
     Generate UTF-8 SRT using integer milliseconds strictly from clips_manifest.
-    Handles short clips (<350ms) with dynamic margins so cues are never negative.
+    Supports v0.5.1 cross-shot rendered_speech_* cues without clamping to shot_end_ms,
+    and enforces strict non-overlapping adjacency clamping across all sorted cues.
     """
     cursor_ms = 0
-    cues: list[str] = []
-    cue_idx = 1
+    max_manifest_end_ms = 0
     used_manifest_timings = True
-    vad_cue_count = 0
-    manifest_cue_count = 0
     fallback_dialogue_by_shot = fallback_dialogue_by_shot or {}
+    candidates: list[dict[str, Any]] = []
 
-    for entry in clips_manifest:
+    for orig_idx, entry in enumerate(clips_manifest):
         raw_os = entry.get("output_start_ms")
         raw_oe = entry.get("output_end_ms")
         if (
@@ -463,16 +463,43 @@ def generate_srt(
             end_ms = cursor_ms + seg_ms
             cursor_ms = end_ms
 
+        if end_ms > max_manifest_end_ms:
+            max_manifest_end_ms = end_ms
+
         raw_dialogue = entry.get("dialogue_text")
         if raw_dialogue is None:
             raw_dialogue = fallback_dialogue_by_shot.get(str(entry.get("shot_id") or ""), "")
         dialogue = _sanitize_srt_text(str(raw_dialogue or ""))
         if not dialogue or seg_ms <= 0:
             continue
+        post_reason = str(entry.get("dialogue_post_reason") or "").strip()
+        if post_reason in ("dialogue_trimmed_out", "no_audio_stream"):
+            continue
 
+        r_start = entry.get("rendered_speech_start_ms")
+        r_end = entry.get("rendered_speech_end_ms")
         sp_start = entry.get("speech_start_ms")
         sp_end = entry.get("speech_end_ms")
+
         if (
+            isinstance(r_start, int)
+            and not isinstance(r_start, bool)
+            and isinstance(r_end, int)
+            and not isinstance(r_end, bool)
+            and r_end > r_start
+        ):
+            cue_start = max(0, r_start - 80)
+            cue_end = r_end + 80
+            candidates.append(
+                {
+                    "cue_start": cue_start,
+                    "cue_end": cue_end,
+                    "dialogue": dialogue,
+                    "kind": "rendered",
+                    "orig_idx": orig_idx,
+                }
+            )
+        elif (
             isinstance(sp_start, int)
             and not isinstance(sp_start, bool)
             and isinstance(sp_end, int)
@@ -488,21 +515,78 @@ def generate_srt(
                 cue_end = min(end_ms, cue_start + min_dur)
                 if cue_end - cue_start < min_dur:
                     cue_start = max(start_ms, cue_end - min_dur)
-            vad_cue_count += 1
+            candidates.append(
+                {
+                    "cue_start": cue_start,
+                    "cue_end": cue_end,
+                    "dialogue": dialogue,
+                    "kind": "vad",
+                    "orig_idx": orig_idx,
+                }
+            )
         elif seg_ms < 350:
-            cue_start = start_ms
-            cue_end = end_ms
-            manifest_cue_count += 1
+            candidates.append(
+                {
+                    "cue_start": start_ms,
+                    "cue_end": end_ms,
+                    "dialogue": dialogue,
+                    "kind": "manifest",
+                    "orig_idx": orig_idx,
+                }
+            )
         else:
             cue_start = start_ms + 200
             cue_end = end_ms - 150
             if cue_end <= cue_start:
                 cue_start = start_ms
                 cue_end = end_ms
-            manifest_cue_count += 1
+            candidates.append(
+                {
+                    "cue_start": cue_start,
+                    "cue_end": cue_end,
+                    "dialogue": dialogue,
+                    "kind": "manifest",
+                    "orig_idx": orig_idx,
+                }
+            )
 
-        cues.append(f"{cue_idx}\n{_fmt_srt_time(cue_start)} --> {_fmt_srt_time(cue_end)}\n{dialogue}")
-        cue_idx += 1
+    if isinstance(total_reel_ms, int) and not isinstance(total_reel_ms, bool) and total_reel_ms >= 0:
+        reel_limit_ms: int | None = total_reel_ms
+    elif max_manifest_end_ms > 0:
+        reel_limit_ms = max_manifest_end_ms
+    else:
+        reel_limit_ms = None
+
+    valid_cues: list[dict[str, Any]] = []
+    for cand in candidates:
+        c_start = int(cand["cue_start"])
+        c_end = int(cand["cue_end"])
+        if cand["kind"] == "rendered" and reel_limit_ms is not None:
+            c_end = min(c_end, reel_limit_ms)
+        if c_end > c_start:
+            valid_cues.append({**cand, "cue_start": c_start, "cue_end": c_end})
+
+    valid_cues.sort(key=lambda c: (c["cue_start"], c["cue_end"], c["orig_idx"]))
+
+    # Hard adjacency clamp: cue_end <= next_cue_start (40ms gap & 200ms min duration are soft only)
+    cues: list[str] = []
+    vad_cue_count = 0
+    manifest_cue_count = 0
+    for i, cand in enumerate(valid_cues):
+        c_start = cand["cue_start"]
+        c_end = cand["cue_end"]
+        if i + 1 < len(valid_cues):
+            next_start = valid_cues[i + 1]["cue_start"]
+            if c_end > next_start - 40:
+                soft_end = next_start - 40
+                c_end = min(next_start, max(soft_end, min(c_end, c_start + 200)))
+        if c_end <= c_start:
+            continue
+        if cand["kind"] in ("rendered", "vad"):
+            vad_cue_count += 1
+        else:
+            manifest_cue_count += 1
+        cues.append(f"{len(cues) + 1}\n{_fmt_srt_time(c_start)} --> {_fmt_srt_time(c_end)}\n{cand['dialogue']}")
 
     out_srt.parent.mkdir(parents=True, exist_ok=True)
     tmp_srt = out_srt.with_suffix(".tmp.srt")

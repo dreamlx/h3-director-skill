@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from studio_shared.audio_post import compute_sentence_span, merge_source_segments
+
 from .blueprint import BlueprintError, parse_bounded_yaml
 from .media_tools import resolve_ffmpeg_binaries
 
@@ -396,11 +398,16 @@ def _derive_l_cues(
     enabled, default_handle, default_fade = _lcut_options(cue)
     if not enabled:
         return [], [], []
-    clips_by_run_id = {
-        str(r["run_id"]).strip(): r
-        for r in clips
-        if r.get("run_id") and str(r["run_id"]).strip()
-    }
+    clips_by_instance_id: dict[str, dict[str, Any]] = {}
+    clips_by_run_id: dict[str, list[dict[str, Any]]] = {}
+    for r in clips:
+        inst_id = str(r.get("clip_instance_id") or "").strip()
+        if inst_id:
+            clips_by_instance_id[inst_id] = r
+        rid = str(r.get("run_id") or "").strip()
+        if rid:
+            clips_by_run_id.setdefault(rid, []).append(r)
+
     all_speech_intervals = sorted(
         iv for iv in (_speech_interval(r) for r in speech_rows) if iv is not None
     )
@@ -417,25 +424,79 @@ def _derive_l_cues(
         explicit_lcut = row.get("l_cut_sec") is not None or row.get("l_cut") is True
 
         raw_out_val = row.get("raw_out", row.get("source_end_sec"))
-        if raw_out_val is None and not explicit_lcut:
+        row_raw_segs = row.get("raw_speech_segments_sec")
+        row_instance_id = str(row.get("clip_instance_id") or "").strip()
+        run_id = str(row.get("run_id") or "").strip()
+        if raw_out_val is None and not row_raw_segs and not explicit_lcut:
             # No source-clock tail metadata provided -> plain BGM mode skips L-cut safely
             continue
 
-        run_id = str(row.get("run_id") or "").strip()
-        if not run_id:
-            raise MixError("L-cut requires exact run_id on speech row (fallback to shot_index is forbidden)")
-        clip = clips_by_run_id.get(run_id)
-        if clip is None:
-            raise MixError(f"L-cut run_id {run_id!r} not found in clips_manifest")
+        # Strict clip_instance_id match when present; fallback to unique run_id only when absent.
+        if row_instance_id:
+            clip = clips_by_instance_id.get(row_instance_id)
+            if clip is None:
+                raise MixError(
+                    f"L-cut clip_instance_id {row_instance_id!r} not found in clips_manifest"
+                )
+            clip_label = row_instance_id
+            run_id = str(clip.get("run_id") or run_id).strip()
+        else:
+            if not run_id:
+                raise MixError(
+                    "L-cut requires exact clip_instance_id or run_id on speech row "
+                    "(fallback to shot_index is forbidden)"
+                )
+            candidates = clips_by_run_id.get(run_id) or []
+            if not candidates:
+                raise MixError(f"L-cut run_id {run_id!r} not found in clips_manifest")
+            if len(candidates) > 1:
+                raise MixError(
+                    f"L-cut run_id {run_id!r} appears {len(candidates)} times in clips_manifest; "
+                    "provide clip_instance_id to disambiguate"
+                )
+            clip = candidates[0]
+            clip_label = run_id
 
-        if raw_out_val is None:
-            raise MixError(f"L-cut speech row for run_id {run_id!r} missing source-clock raw_out")
-        raw_out_f = _number(raw_out_val, "raw_out")
+        # Refuse double-applying L-cut when the base manifest already applied one.
+        if clip.get("l_cut_applied") is True:
+            if explicit_lcut:
+                raise MixError(
+                    f"cannot double-apply L-cut for {clip_label}: base manifest already has l_cut_applied=true"
+                )
+            warnings.append(
+                f"skipped L-cut for {clip_label}: base manifest already has l_cut_applied=true"
+            )
+            continue
+
         trim_start_f = _number(clip.get("effective_trim_start_sec", clip.get("trim_start_sec", 0.0)), "trim_start_sec", default=0.0)
         trim_end_f = _number(clip.get("effective_trim_end_sec", clip.get("trim_end_sec")), "trim_end_sec")
-        assert raw_out_f is not None and trim_start_f is not None
+        assert trim_start_f is not None
         if trim_end_f is None:
-            raise MixError(f"L-cut clip {run_id!r} missing effective_trim_end_sec")
+            raise MixError(f"L-cut clip {clip_label!r} missing effective_trim_end_sec")
+
+        derived_from_segments = False
+        est_raw_dur = _number(clip.get("source_duration_sec"), "source_duration_sec")
+        if raw_out_val is None:
+            candidate_segs = row_raw_segs or clip.get("raw_speech_segments_sec")
+            if candidate_segs:
+                merged = merge_source_segments(candidate_segs)
+                if merged:
+                    raw_dur_val = (
+                        float(est_raw_dur)
+                        if est_raw_dur is not None and est_raw_dur > 0
+                        else max(trim_end_f, merged[-1]["end_sec"] + 0.18)
+                    )
+                    span = compute_sentence_span(merged, trim_start_f, trim_end_f, raw_dur_val)
+                    if span.desired_raw_end_sec is not None:
+                        raw_out_val = span.desired_raw_end_sec
+                        derived_from_segments = True
+                    elif not explicit_lcut:
+                        continue
+
+        if raw_out_val is None:
+            raise MixError(f"L-cut speech row for {clip_label!r} missing source-clock raw_out")
+        raw_out_f = _number(raw_out_val, "raw_out")
+        assert raw_out_f is not None
 
         if raw_out_f <= trim_end_f and not explicit_lcut:
             continue
@@ -450,20 +511,28 @@ def _derive_l_cues(
             assert out_start_ms is not None
             timeline_cut = out_start_ms / 1000.0 + (trim_end_f - trim_start_f)
         else:
-            raise MixError(f"L-cut clip {run_id!r} missing actual picture cut (output_end_ms/output_start_ms)")
+            raise MixError(f"L-cut clip {clip_label!r} missing actual picture cut (output_end_ms/output_start_ms)")
 
-        raw_src = shot_sources.get(run_id) or clip.get("source_path")
+        raw_src = shot_sources.get(row_instance_id or "") or shot_sources.get(run_id) or clip.get("source_path")
         if not raw_src:
-            raise MixError(f"L-cut clip {run_id!r} missing local source path (provide --shot-sources or relative source_path)")
-        src_path = _resolve_relative_inside_workdir(raw_src, workdir, f"L-cut source ({run_id})")
+            raise MixError(f"L-cut clip {clip_label!r} missing local source path (provide --shot-sources or relative source_path)")
+        src_path = _resolve_relative_inside_workdir(raw_src, workdir, f"L-cut source ({clip_label})")
 
         handle = _number(row.get("l_cut_sec"), "l_cut_sec", default=default_handle)
         fade = _number(row.get("l_cut_fade_out_sec"), "l_cut_fade_out_sec", default=default_fade)
         gain_db = _number(row.get("l_cut_gain_db"), "l_cut_gain_db", default=0.0)
         assert handle is not None and fade is not None and gain_db is not None
         if handle <= 0 or fade < 0 or gain_db < -24.0 or gain_db > 12.0:
-            raise MixError(f"invalid L-cut parameters for run_id {run_id!r}")
-        tail_dur = max(handle, raw_out_f - trim_end_f + handle)
+            raise MixError(f"invalid L-cut parameters for {clip_label!r}")
+        if derived_from_segments:
+            # compute_sentence_span already includes TAIL_PAD_SEC (0.18s); avoid double-adding handle
+            tail_dur = raw_out_f - trim_end_f
+            if est_raw_dur is not None and est_raw_dur > 0:
+                tail_dur = min(tail_dur, max(0.0, float(est_raw_dur) - trim_end_f))
+            if tail_dur <= 0.001:
+                continue
+        else:
+            tail_dur = max(handle, raw_out_f - trim_end_f + handle)
         tail_end = timeline_cut + tail_dur
 
         # Skip by default if tail overlaps next dialogue interval
@@ -472,11 +541,11 @@ def _derive_l_cues(
             for s, _e in all_speech_intervals
         )
         if overlap:
-            warnings.append(f"skipped L-cut for {run_id}: tail [{timeline_cut:.3f}s..{tail_end:.3f}s] overlaps next dialogue")
+            warnings.append(f"skipped L-cut for {clip_label}: tail [{timeline_cut:.3f}s..{tail_end:.3f}s] overlaps next dialogue")
             continue
 
         source_paths.append(src_path)
-        output.append(LCue(run_id, src_path, trim_end_f, timeline_cut, tail_dur, min(fade, tail_dur), gain_db))
+        output.append(LCue(clip_label, src_path, trim_end_f, timeline_cut, tail_dur, min(fade, tail_dur), gain_db))
 
     return output, warnings, source_paths
 
