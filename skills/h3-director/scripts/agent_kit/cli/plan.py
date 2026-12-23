@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -70,12 +71,15 @@ def cmd_billing(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     ff = check_ffmpeg_capabilities()
-    has_key = bool(os.environ.get("STUDIO_API_KEY", "").strip())
+    raw_key = os.environ.get("STUDIO_API_KEY", "").strip()
+    has_key = bool(raw_key)
+    key_fingerprint = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:12] if raw_key else None
     require_auth = bool(getattr(args, "require_auth", False))
     auth_failed = False
     result: dict[str, Any] = {
         "base_url": args.base_url,
         "has_studio_api_key": has_key,
+        "key_fingerprint": key_fingerprint,
         "ffmpeg": ff,
         "server": None,
         "auth_check": None,
@@ -107,8 +111,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 projects = client.list_projects()
                 presets = client.list_style_presets()
                 custom_count = sum(1 for p in presets if p.get("is_custom"))
+                tenant_id: str | None = None
+                try:
+                    quota = client.get_tenant_quota()
+                    if isinstance(quota, dict) and quota.get("tenant_id"):
+                        tenant_id = str(quota["tenant_id"])
+                except Exception:
+                    tenant_id = None
                 result["auth_check"] = {
                     "studio_tenant_ok": True,
+                    "tenant_id": tenant_id,
+                    "key_fingerprint": key_fingerprint,
                     "project_count": len(projects),
                     "custom_style_count": custom_count,
                     "note": "Tenant access verified; upstream H3 billing key validity is only verified during generation.",
@@ -117,11 +130,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 auth_failed = True
                 result["auth_check"] = {
                     "studio_tenant_ok": False,
+                    "tenant_id": None,
+                    "key_fingerprint": key_fingerprint,
                     "error": str(exc),
                 }
                 result["warnings"].append(f"Tenant auth check failed: {exc}")
         else:
-            result["auth_check"] = {"studio_tenant_ok": False, "note": "Set STUDIO_API_KEY to verify tenant access."}
+            result["auth_check"] = {
+                "studio_tenant_ok": False,
+                "tenant_id": None,
+                "key_fingerprint": None,
+                "note": "Set STUDIO_API_KEY to verify tenant access.",
+            }
             if require_auth:
                 auth_failed = True
                 result["warnings"].append("STUDIO_API_KEY is missing (--require-auth).")
@@ -331,9 +351,10 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
         created_shell_pid: str | None = None
         target_pid = args.project
         replace_mode = args.replace_mode
+        title_override = str(args.title).strip() if args.title is not None else ""
         if target_pid == "new":
             create_payload: dict[str, Any] = {
-                "title": args.title or plan.get("project_title") or "未命名短片",
+                "title": title_override or plan.get("project_title") or "未命名短片",
                 "style_preset": args.style or "modern_cn_urban",
                 "ratio": args.ratio or "9:16",
             }
@@ -342,8 +363,9 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
             created_shell_pid = target_pid
             replace_mode = "auto"
 
+        plan_payload = {**plan, "project_title": title_override} if title_override else plan
         body: dict[str, Any] = {
-            "plan": plan,
+            "plan": plan_payload,
             "replace_mode": replace_mode,
         }
         if args.raw_story is not None:
@@ -506,6 +528,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             ("director_notes", "--director-notes"),
             ("shots", "--shots"),
             ("mode", "--mode"),
+            ("planner_tier", "--planner-tier"),
             ("target_total_sec", "--target-total-sec"),
             ("style", "--style"),
             ("ratio", "--ratio"),
@@ -524,7 +547,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     eff_shots = int(args.shots) if args.shots is not None else 3
     eff_mode = args.mode if args.mode is not None else "fast"
+    eff_tier = getattr(args, "planner_tier", None) or "free_27b"
     eff_replace_mode = args.replace_mode if args.replace_mode is not None else "auto"
+    reserved_idem_key: str | None = None
+    reserved_ledger: Any = None
 
     def _cleanup_empty_shell(client: Any, shell_pid: str | None) -> None:
         if not shell_pid:
@@ -560,6 +586,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             payload: dict[str, Any] = {
                 "shot_count": eff_shots,
                 "plan_mode": eff_mode,
+                "planner_tier": eff_tier,
                 "replace_mode": replace_mode,
             }
             if args.target_total_sec is not None:
@@ -576,14 +603,52 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 payload["expected_version"] = int(args.expected_version)
 
             try:
+                if eff_tier == "fast_deepseek":
+                    import uuid as _uuid
+
+                    reserved_ledger = common.get_ledger(args)
+                    reserved_ledger.record_project(target_pid, str(args.title or ""), "cloud_plan")
+                    reserved_idem_key = f"plan_{_uuid.uuid4().hex[:12]}"
+                    reserved_ledger.record_image_operation(
+                        project_id=target_pid,
+                        target_type="project",
+                        target_id=target_pid,
+                        operation="plan_fast_deepseek",
+                        idempotency_key=reserved_idem_key,
+                        requested_n=1,
+                        pricing={
+                            "estimated_cost_usd": 0.03,
+                            "estimated_cost_min_usd": 0.03,
+                            "estimate_status": "estimated",
+                        },
+                        state="queued",
+                        budget_usd=getattr(args, "budget_usd", None),
+                    )
                 started = client.start_plan_job(target_pid, payload)
-            except Exception:
-                _cleanup_empty_shell(client, created_shell_pid)
+                if reserved_ledger and reserved_idem_key:
+                    reserved_ledger.update_image_operation_status(
+                        reserved_idem_key,
+                        "running",
+                        job_id=str(started.get("job_id") or "") or None,
+                    )
+            except Exception as exc:
+                is_uncertain = isinstance(exc, StudioClientError) and bool(
+                    getattr(exc, "uncertain_submit", False)
+                )
+                if reserved_ledger and reserved_idem_key:
+                    reserved_ledger.update_image_operation_status(
+                        reserved_idem_key,
+                        "unknown_submit" if is_uncertain else "failed",
+                        error_message=str(exc),
+                    )
+                if not is_uncertain:
+                    _cleanup_empty_shell(client, created_shell_pid)
                 raise
 
         job_id = str(started.get("job_id") or "")
         if not job_id:
-            _cleanup_empty_shell(client, created_shell_pid)
+            if not (reserved_ledger and reserved_idem_key):
+                _cleanup_empty_shell(client, created_shell_pid)
             raise StudioClientError("Plan job response missing job_id.")
 
         if not args.wait:
@@ -591,6 +656,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "job_id": job_id,
                 "status": started.get("status") or "queued",
                 "plan_mode": started.get("plan_mode") or eff_mode,
+                "planner_tier": started.get("planner_tier") or eff_tier,
+                "model": started.get("model"),
                 "stage": started.get("stage"),
                 "stage_label": started.get("stage_label") or "",
                 "project_id": target_pid or None,
@@ -618,13 +685,29 @@ def cmd_plan(args: argparse.Namespace) -> int:
             time.sleep(poll_sec)
 
         if job is None:
-            _cleanup_empty_shell(client, created_shell_pid)
+            # Never delete the shell project on timeout: the server job is still running and may incur cost.
             raise StudioClientError(
-                f"Plan job {job_id} is still running after {args.timeout_sec}s; check GET /api/plan-jobs/{job_id}."
+                f"Plan job {job_id} (project={target_pid}) is still running after {args.timeout_sec}s; "
+                f"check GET /api/plan-jobs/{job_id}."
             )
 
         if job.get("status") == "failed":
-            _cleanup_empty_shell(client, created_shell_pid)
+            usage_summary = job.get("usage_summary")
+            has_billed_usage = False
+            if isinstance(usage_summary, dict):
+                if int(usage_summary.get("total_tokens") or 0) > 0:
+                    has_billed_usage = True
+                elif any(usage_summary.get(k) is not None for k in ("pass1", "pass2", "repair")):
+                    has_billed_usage = True
+            if reserved_ledger and reserved_idem_key:
+                reserved_ledger.update_image_operation_status(
+                    reserved_idem_key,
+                    "unknown_submit" if has_billed_usage else "failed",
+                    job_id=job_id,
+                    error_message=str(job.get("error_message") or "AI 拆镜失败"),
+                )
+            if not has_billed_usage:
+                _cleanup_empty_shell(client, created_shell_pid)
             fail_out = {
                 "ok": False,
                 "job_id": job_id,
@@ -633,6 +716,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "stage_label": job.get("stage_label") or "",
                 "can_retry_pass2": bool(job.get("can_retry_pass2")),
                 "error_message": job.get("error_message") or "AI 拆镜失败",
+                "usage_summary": usage_summary,
             }
             retry_hint = f" (run `studio plan --retry-pass2 {job_id}`)" if fail_out["can_retry_pass2"] else ""
             common._emit(
@@ -644,6 +728,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     proj = job.get("project") or {}
     pid_out = proj.get("id") or job.get("result_project_id") or target_pid
+    if reserved_ledger and reserved_idem_key:
+        reserved_ledger.update_image_operation_status(
+            reserved_idem_key,
+            "succeeded",
+            job_id=job_id,
+        )
     if pid_out:
         ledger = common.get_ledger(args)
         ledger.record_project(pid_out, str(proj.get("title") or ""), "cloud_plan")
@@ -654,6 +744,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "project_id": pid_out,
         "title": proj.get("title"),
         "plan_mode": job.get("plan_mode") or eff_mode,
+        "planner_tier": job.get("planner_tier") or eff_tier,
+        "usage_summary": job.get("usage_summary"),
         "created_new_project": bool(created_shell_pid) or bool(job.get("created_new_project")),
         "shot_count": len(proj.get("shots") or []),
         "asset_count": len(proj.get("assets") or []),
@@ -817,6 +909,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pl.add_argument("--director-notes", default=None, help="Optional director notes.")
     pl.add_argument("--shots", type=int, default=None, help="Target shot count (2..16, default: 3).")
     pl.add_argument("--mode", choices=("fast", "director"), default=None, help="Planning mode (default: fast).")
+    pl.add_argument("--planner-tier", choices=("free_27b", "fast_deepseek"), default=None, help="Planner model tier (default: free_27b).")
+    pl.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap in USD (enforced for fast_deepseek).")
     pl.add_argument("--target-total-sec", type=int, default=None, help="Optional total runtime budget (10..240s).")
     pl.add_argument("--style", default=None, help="Style preset ID.")
     pl.add_argument("--ratio", default=None, help="Aspect ratio (e.g. 9:16, 16:9).")

@@ -57,6 +57,8 @@ studio doctor --json
 studio billing --json                                                # record latest_created_at as T0
 studio audit-plan blueprint.yaml --offline --target-sec 0                # default 0 disables 60s check; pass --target-sec 60 for 60s target
 studio import-plan new blueprint.yaml --style hk_cinema_noir --ratio 16:9
+# Tip: to populate empty placeholder assets created by import-plan with local images (without duplicating assets or re-binding), use:
+# studio asset replace-image PROJECT ASSET IMAGE_PATH
 
 # 1. Image-First Anchors & Local Inspection (--budget-usd is cumulative project cap: video + image)
 studio assets-gen PROJECT --n 2 --purpose portrait --budget-usd 2.0 --wait
@@ -98,6 +100,6 @@ studio billing --since $T0 --json                                    # strictly 
 
 ## References (Load On Demand)
 
-- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 32 CLI commands (incl. `studio quota`, `doctor --require-auth`, async `export-jobs`)
+- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 38 CLI commands (incl. `studio continuity`, `create-sequel`, `plan --planner-tier`, `shot add|delete|reorder`, `asset derive-portrait`, `studio quota`, `doctor --require-auth`, async `export-jobs`)
 - [BLUEPRINT_SCHEMA.md](references/BLUEPRINT_SCHEMA.md) — YAML/JSON blueprint schema and field typos
 - [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) — Model limits, H3-IR guardrails, and QA recovery recipes

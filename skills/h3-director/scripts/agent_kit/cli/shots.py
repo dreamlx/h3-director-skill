@@ -911,11 +911,13 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         ledger.mark_acknowledged(op["operation_id"], run["id"], deduplicated=dedup)
 
         final_run = run
+        latest_proj: dict[str, Any] | None = proj
         if args.wait and run.get("status") not in common.TERMINAL_RUN_STATES:
             deadline = time.time() + max(5, args.timeout_sec)
             while time.time() < deadline:
                 time.sleep(max(1.0, args.poll_sec))
                 cur_proj = client.get_project(proj["id"])
+                latest_proj = cur_proj
                 found = next((r for r in (cur_proj.get("runs") or []) if r["id"] == run["id"]), None)
                 if found:
                     final_run = found
@@ -928,6 +930,29 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                         )
                         break
 
+        active_run_id: str | None = None
+        selected: bool | None = None
+        try:
+            refreshed = client.get_project(proj["id"])
+            latest_proj = refreshed
+            latest_shot = next(
+                (s for s in (latest_proj.get("shots") or []) if s.get("id") == shot_id),
+                None,
+            )
+            if latest_shot is not None:
+                active_run_id = latest_shot.get("active_run_id")
+                selected = active_run_id == final_run["id"]
+        except Exception:
+            active_run_id = None
+            selected = None
+
+        if selected is True:
+            selected_text = "selected=true"
+        elif selected is False:
+            selected_text = f"selected=false (active={active_run_id or 'none'})"
+        else:
+            selected_text = "selected=unknown"
+
         note = (
             f"Remember: if you prefer this run over the currently selected one, run "
             f"`studio select-run {proj['id']} --shot {shot['shot_index']} --run {final_run['id']}`."
@@ -939,6 +964,8 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             "operation_id": op["operation_id"],
             "depth": op["depth"],
             "deduplicated": dedup,
+            "active_run_id": active_run_id,
+            "selected": selected,
             "run": {
                 "id": final_run["id"],
                 "status": final_run["status"],
@@ -953,7 +980,10 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         common._emit(
             out,
             as_json=args.json,
-            text=f"Shot #{shot['shot_index']} run={final_run['id']} status={final_run['status']} depth={op['depth']}/{args.max_depth} dedup={dedup}\n{note}",
+            text=(
+                f"Shot #{shot['shot_index']} run={final_run['id']} status={final_run['status']} "
+                f"depth={op['depth']}/{args.max_depth} dedup={dedup} {selected_text}\n{note}"
+            ),
         )
         return 0 if final_run["status"] in ("succeeded", "queued", "running", "submitting", "downloading") else 1
 
@@ -1031,6 +1061,60 @@ def cmd_set_included(args: argparse.Namespace, value: bool) -> int:
     lines = [f"Shot #{updated['shot_index']} included={updated['included']}."] + [f"WARN: {w}" for w in warns]
     common._emit(out, as_json=args.json, text="\n".join(lines))
     return 0
+
+
+def cmd_shot(args: argparse.Namespace) -> int:
+    action = args.shot_action
+    with common.make_client(args) as client:
+        if action == "add":
+            payload: dict[str, Any] = {
+                "duration": int(args.duration),
+                "mode": args.mode,
+            }
+            if args.after is not None:
+                payload["insert_after_index"] = int(args.after)
+            if args.title is not None:
+                payload["title_zh"] = args.title
+            if args.expected_plan_version is not None:
+                payload["expected_plan_version"] = int(args.expected_plan_version)
+            res = client.create_shot(args.project, payload)
+            sh = res.get("shot") or {}
+            common._emit(
+                res,
+                as_json=args.json,
+                text=f"Added shot #{sh.get('shot_index')} ({sh.get('id')}) to {args.project} (plan_v{res.get('plan_version')}).",
+            )
+            return 0
+
+        if action == "delete":
+            proj = client.get_project(args.project)
+            target = common._find_shot(proj, args.shot)
+            res = client.delete_shot(
+                target["id"],
+                force=bool(args.force),
+                expected_plan_version=args.expected_plan_version,
+            )
+            common._emit(
+                res,
+                as_json=args.json,
+                text=f"Deleted shot #{target['shot_index']} ({target['id']}) from {args.project}.",
+            )
+            return 0
+
+        if action == "reorder":
+            ordered = [x.strip() for x in str(args.shot_ids).split(",") if x.strip()]
+            payload = {"ordered_shot_ids": ordered}
+            if args.expected_plan_version is not None:
+                payload["expected_plan_version"] = int(args.expected_plan_version)
+            res = client.reorder_shots(args.project, payload)
+            common._emit(
+                res,
+                as_json=args.json,
+                text=f"Reordered {len(ordered)} shots in {args.project}. Check adjacent handoff notes.",
+            )
+            return 0
+
+    raise StudioClientError(f"Unknown shot action: {action}")
 
 
 def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
@@ -1180,3 +1264,26 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     inc = sub.add_parser("include", parents=[parent], help="Alias for set-included --value true.")
     inc.add_argument("project")
     inc.add_argument("--shot", required=True)
+
+    # studio shot <add|delete|reorder>
+    sh_p = sub.add_parser("shot", parents=[parent], help="Atomic shot add/delete/reorder operations (INV-27).")
+    sh_sub = sh_p.add_subparsers(dest="shot_action", required=True)
+
+    sh_add = sh_sub.add_parser("add", parents=[parent], help="Insert a new shot atomically.")
+    sh_add.add_argument("project")
+    sh_add.add_argument("--after", type=int, default=None, help="Insert after 1-based shot index (0 inserts at start).")
+    sh_add.add_argument("--title", default=None)
+    sh_add.add_argument("--duration", type=int, default=5)
+    sh_add.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default="r2v")
+    sh_add.add_argument("--expected-plan-version", type=int, default=None)
+
+    sh_del = sh_sub.add_parser("delete", parents=[parent], help="Atomically delete a shot with dependency checks.")
+    sh_del.add_argument("project")
+    sh_del.add_argument("shot", help="Shot index (1-based) or shot_id.")
+    sh_del.add_argument("--force", action="store_true", help="Force delete when runs/keyframes exist (requires --expected-plan-version).")
+    sh_del.add_argument("--expected-plan-version", type=int, default=None)
+
+    sh_ro = sh_sub.add_parser("reorder", parents=[parent], help="Reorder shots via comma-separated full shot_id permutation.")
+    sh_ro.add_argument("project")
+    sh_ro.add_argument("shot_ids", help="Comma-separated ordered shot IDs.")
+    sh_ro.add_argument("--expected-plan-version", type=int, default=None)

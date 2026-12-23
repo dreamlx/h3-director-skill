@@ -354,7 +354,16 @@ def audit_blueprint(
     if not isinstance(plan.get("project_title"), str) or not plan["project_title"].strip():
         hard_errors.append("Missing required project_title.")
     if not isinstance(plan.get("intent_spec"), dict):
-        hard_errors.append("Missing required intent_spec object.")
+        hard_errors.append(
+            "Missing required intent_spec object. Example:\n"
+            "intent_spec:\n"
+            "  facts:\n"
+            "    - '关键事实 1'\n"
+            "  conflict: '核心冲突'\n"
+            "  reveal_order:\n"
+            "    - '揭示顺序 1'\n"
+            "  ending_beat: '收束节拍'"
+        )
     elif plan["intent_spec"].get("fact_bindings") is not None:
         fbs = plan["intent_spec"].get("fact_bindings")
         shots_list = plan.get("shots") if isinstance(plan.get("shots"), list) else []

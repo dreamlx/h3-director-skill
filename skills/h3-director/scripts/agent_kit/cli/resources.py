@@ -311,6 +311,114 @@ def cmd_asset(args: argparse.Namespace) -> int:
             )
             return 0
 
+        if action == "derive-portrait":
+            proj = client.get_project(args.project)
+            parent = common._find_asset(proj, args.asset)
+            if parent.get("kind") != "character":
+                raise StudioClientError("derive-portrait only supports character root assets.")
+            if parent.get("is_derived_portrait"):
+                raise StudioClientError("Refusing nested derivation: target asset is already a derived portrait.")
+            pricing = estimate_image_operation_cost("edit", n=int(args.n), ref_image_count=1)
+            idem_key = f"cli-derive-{parent['id']}-{uuid.uuid4().hex[:12]}"
+            payload: dict[str, Any] = {
+                "idempotency_key": idem_key,
+                "n": int(args.n),
+                "expected_updated_at": float(parent["updated_at"]),
+            }
+            if args.name is not None:
+                payload["name"] = args.name
+            if args.prompt is not None:
+                payload["prompt_en"] = args.prompt
+            if args.dry_run:
+                out = {
+                    "dry_run": True,
+                    "parent_asset_id": parent["id"],
+                    "request": payload,
+                    "pricing": pricing,
+                }
+                common._emit(
+                    out,
+                    as_json=args.json,
+                    text=(
+                        f"DRY RUN asset derive-portrait {parent['id']}: n={args.n} "
+                        f"{common.format_pricing_note(pricing)}"
+                    ),
+                )
+                return 0
+
+            ledger = common.get_ledger(args)
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(parent["id"]),
+                operation="derive_portrait",
+                idempotency_key=idem_key,
+                requested_n=int(args.n),
+                pricing=pricing,
+                state="submitting",
+                budget_usd=getattr(args, "budget_usd", None),
+            )
+            try:
+                resp = client.derive_portrait(parent["id"], payload)
+            except StudioClientError as exc:
+                if exc.uncertain_submit:
+                    ledger.update_image_operation_status(
+                        idem_key, "unknown_submit", error_message=str(exc)
+                    )
+                    raise StudioClientError(
+                        f"Asset derive-portrait submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
+                        status_code=exc.status_code,
+                        uncertain_submit=True,
+                        code=exc.code,
+                        context=exc.context,
+                    ) from exc
+                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
+                raise
+
+            job_id = str(resp.get("job_id") or "")
+            eff_pricing = resp.get("pricing") or pricing
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(resp.get("derived_asset_id") or parent["id"]),
+                operation="derive_portrait",
+                idempotency_key=idem_key,
+                requested_n=int(args.n),
+                pricing=eff_pricing,
+                job_id=job_id or None,
+                state=str(resp.get("status") or "queued"),
+            )
+            if args.wait and job_id:
+                final_job, timed_out = common.poll_image_job(
+                    client,
+                    job_id,
+                    timeout_sec=float(args.timeout_sec),
+                    poll_sec=float(args.poll_sec),
+                    initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
+                )
+                if timed_out:
+                    ledger.update_image_operation_status(idem_key, "unknown_submit", job_id=job_id)
+                    common._emit(
+                        {**final_job, "derived_asset_id": resp.get("derived_asset_id"), "timed_out": True},
+                        as_json=args.json,
+                        text=f"Derive portrait job {job_id} timed out; check `studio image-job status {job_id}`.",
+                    )
+                    return 1
+                ledger.update_image_operation_status(idem_key, str(final_job.get("status") or "failed"), job_id=job_id)
+                out_done = {**final_job, "derived_asset_id": resp.get("derived_asset_id"), "parent_asset_id": parent["id"]}
+                common._emit(
+                    out_done,
+                    as_json=args.json,
+                    text=f"Derive portrait job {job_id} finished: status={final_job.get('status')} derived_asset_id={resp.get('derived_asset_id')}",
+                )
+                return 0 if final_job.get("status") in ("succeeded", "partial") else 1
+            common._emit(
+                resp,
+                as_json=args.json,
+                text=f"Queued derive-portrait job {job_id} for {parent['id']} -> {resp.get('derived_asset_id')} (n={args.n}).",
+            )
+            return 0
+
         if action == "edit":
             proj = client.get_project(args.project)
             target = common._find_asset(proj, args.asset)
@@ -853,6 +961,95 @@ def cmd_preset(args: argparse.Namespace) -> int:
     raise StudioClientError(f"Unknown preset action: {action}")
 
 
+def cmd_continuity(args: argparse.Namespace) -> int:
+    action = args.continuity_action
+    with common.make_client(args) as client:
+        if action == "show":
+            proj = client.get_project(args.project)
+            notes = proj.get("continuity_notes") or {}
+            out = {
+                "project_id": proj["id"],
+                "continuity_notes": proj.get("continuity_notes"),
+            }
+            status = "confirmed" if notes.get("confirmed") else ("draft" if notes else "empty")
+            lines = [
+                f"Continuity notes for {proj['id']} ({status}, v{notes.get('version', 0)}):",
+                f"  constraints: {notes.get('scene_constraints') or '(empty)'}",
+                f"  handoff: {notes.get('next_episode_handoff') or '(empty)'}",
+                f"  tags: {', '.join(notes.get('tags') or []) or '(none)'}",
+            ]
+            common._emit(out, as_json=args.json, text="\n".join(lines))
+            return 0
+
+        if action == "set":
+            proj = client.get_project(args.project)
+            existing = proj.get("continuity_notes") or {}
+            constraints = (
+                args.constraints
+                if args.constraints is not None
+                else str(existing.get("scene_constraints") or "")
+            )
+            handoff = (
+                args.handoff
+                if args.handoff is not None
+                else str(existing.get("next_episode_handoff") or "")
+            )
+            if args.tags is not None:
+                tags = [t.strip() for t in args.tags.replace("，", ",").split(",") if t.strip()]
+            else:
+                tags = list(existing.get("tags") or [])
+            payload: dict[str, Any] = {
+                "continuity_notes": {
+                    "scene_constraints": constraints,
+                    "next_episode_handoff": handoff,
+                    "tags": tags,
+                    "confirmed": bool(args.confirm),
+                }
+            }
+            if args.expected_updated_at is not None:
+                payload["expected_updated_at"] = args.expected_updated_at
+            elif proj.get("updated_at") is not None:
+                payload["expected_updated_at"] = proj["updated_at"]
+            updated = client.update_project(args.project, payload)
+            notes = updated.get("continuity_notes") or {}
+            out = {
+                "project_id": updated["id"],
+                "continuity_notes": updated.get("continuity_notes"),
+                "updated_at": updated.get("updated_at"),
+            }
+            status = "confirmed" if notes.get("confirmed") else "draft"
+            common._emit(
+                out,
+                as_json=args.json,
+                text=f"Saved continuity notes for {updated['id']} ({status}, v{notes.get('version', 1)}).",
+            )
+            return 0
+
+    raise StudioClientError(f"Unknown continuity action: {action}")
+
+
+def cmd_create_sequel(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        payload: dict[str, Any] = {
+            "copy_assets": not bool(args.no_copy_assets),
+        }
+        if args.title is not None:
+            payload["title"] = args.title
+        story = common._read_optional_story(args.story, args.story_file)
+        if story is not None:
+            payload["raw_story"] = story
+        if args.idempotency_key:
+            payload["idempotency_key"] = args.idempotency_key
+        res = client.create_sequel(args.project, payload)
+        seq_proj = res.get("project") or {}
+        text = (
+            f"Created sequel {seq_proj.get('id')} ({seq_proj.get('title')}) from {args.project} | "
+            f"assets={res.get('inherited_asset_count', 0)} confirmed={res.get('inherited_confirmed')}"
+        )
+        common._emit(res, as_json=args.json, text=text)
+        return 0
+
+
 def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     # studio project <list|create|update|duplicate|delete>
     pj = sub.add_parser("project", parents=[parent], help="Manage Studio projects (list/create/update/duplicate/delete).")
@@ -955,6 +1152,18 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed.add_argument("--poll-sec", type=float, default=2.0)
     ast_ed.add_argument("--timeout-sec", type=float, default=180.0)
 
+    ast_dp = ast_sub.add_parser("derive-portrait", parents=[parent], help="Derive a close-up portrait child asset from a root character anchor (INV-28).")
+    ast_dp.add_argument("project")
+    ast_dp.add_argument("asset", help="Root character asset ID or exact name.")
+    ast_dp.add_argument("--name", default=None)
+    ast_dp.add_argument("--prompt", default=None)
+    ast_dp.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ast_dp.add_argument("--budget-usd", type=float, default=None)
+    ast_dp.add_argument("--dry-run", action="store_true")
+    ast_dp.add_argument("--wait", action="store_true")
+    ast_dp.add_argument("--poll-sec", type=float, default=2.0)
+    ast_dp.add_argument("--timeout-sec", type=float, default=180.0)
+
     ast_ins = ast_sub.add_parser("inspect", parents=[parent], help="$0 download primary or candidate images locally (optional FFmpeg contact sheet).")
     ast_ins.add_argument("project")
     ast_ins.add_argument("asset", help="Asset ID or exact name.")
@@ -1022,3 +1231,27 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pr_d = pr_sub.add_parser("delete", parents=[parent], help="Delete a custom style preset (requires --yes).")
     pr_d.add_argument("preset_id")
     pr_d.add_argument("--yes", action="store_true")
+
+    # studio continuity <show|set>
+    cn = sub.add_parser("continuity", parents=[parent], help="Read or update slim #34 continuity notes.")
+    cn_sub = cn.add_subparsers(dest="continuity_action", required=True)
+
+    cn_s = cn_sub.add_parser("show", parents=[parent], help="Show project continuity notes.")
+    cn_s.add_argument("project")
+
+    cn_set = cn_sub.add_parser("set", parents=[parent], help="Update project continuity notes.")
+    cn_set.add_argument("project")
+    cn_set.add_argument("--constraints", default=None, help="Scene/wardrobe/axis constraints text.")
+    cn_set.add_argument("--handoff", default=None, help="Next-episode handoff notes.")
+    cn_set.add_argument("--tags", default=None, help="Comma-separated tags (max 12).")
+    cn_set.add_argument("--confirm", action="store_true", help="Mark continuity notes as manually confirmed.")
+    cn_set.add_argument("--expected-updated-at", type=float, default=None)
+
+    # studio create-sequel PROJECT
+    sq = sub.add_parser("create-sequel", parents=[parent], help="Create a sequel project sharing live parent assets.")
+    sq.add_argument("project")
+    sq.add_argument("--title", default=None)
+    sq.add_argument("--story", default=None)
+    sq.add_argument("--story-file", default=None)
+    sq.add_argument("--idempotency-key", default=None)
+    sq.add_argument("--no-copy-assets", action="store_true")

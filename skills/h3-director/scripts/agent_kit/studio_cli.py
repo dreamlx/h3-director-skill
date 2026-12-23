@@ -58,6 +58,8 @@ from agent_kit.cli.plan import (  # noqa: F401
 )
 from agent_kit.cli.resources import (  # noqa: F401
     cmd_asset,
+    cmd_continuity,
+    cmd_create_sequel,
     cmd_preset,
     cmd_project,
 )
@@ -71,6 +73,7 @@ from agent_kit.cli.shots import (  # noqa: F401
     cmd_revise_shot,
     cmd_select_run,
     cmd_set_included,
+    cmd_shot,
     cmd_shot_gen,
     cmd_upload_video,
 )
@@ -115,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
         "plan": cmd_plan,
         "rewrite-intent": cmd_rewrite_intent,
         "project": cmd_project,
+        "shot": cmd_shot,
+        "continuity": cmd_continuity,
+        "create-sequel": cmd_create_sequel,
         "asset": cmd_asset,
         "preset": cmd_preset,
         "status": cmd_status,

@@ -297,6 +297,14 @@ class StudioClient:
             require_auth=True,
         )
 
+    def create_sequel(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/create-sequel",
+            json_body=payload,
+            require_auth=True,
+        )
+
     def delete_project(self, project_id: str) -> dict[str, Any]:
         return self._request_json(
             "DELETE", f"/api/projects/{self._seg(project_id, 'project_id')}", require_auth=True
@@ -651,6 +659,42 @@ class StudioClient:
             f"/api/projects/{project_id}/plan-jobs",
             json_body=payload,
             require_auth=True,
+            mark_submit_uncertain=True,
+        )
+
+    def create_shot(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/shots",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def delete_shot(
+        self,
+        shot_id: str,
+        *,
+        force: bool = False,
+        expected_plan_version: int | None = None,
+    ) -> dict[str, Any]:
+        qs: list[str] = []
+        if force:
+            qs.append("force=true")
+        if expected_plan_version is not None:
+            qs.append(f"expected_plan_version={int(expected_plan_version)}")
+        suffix = f"?{'&'.join(qs)}" if qs else ""
+        return self._request_json(
+            "DELETE",
+            f"/api/shots/{self._seg(shot_id, 'shot_id')}{suffix}",
+            require_auth=True,
+        )
+
+    def reorder_shots(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/shots/reorder",
+            json_body=payload,
+            require_auth=True,
         )
 
     def get_plan_job(self, job_id: str) -> dict[str, Any]:
@@ -760,6 +804,16 @@ class StudioClient:
         return self._request_json(
             "POST",
             f"/api/assets/{self._seg(asset_id, 'asset_id')}/edit-image",
+            json_body=payload,
+            require_auth=True,
+            timeout=60.0,
+            mark_submit_uncertain=True,
+        )
+
+    def derive_portrait(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/derive-portrait",
             json_body=payload,
             require_auth=True,
             timeout=60.0,
