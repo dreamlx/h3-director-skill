@@ -27,7 +27,7 @@ project_policy:
   default_draft_resolution: "480P"
   default_final_video_model: "MiniMax-H3"
   default_final_resolution: "768P"
-  max_speakers_per_shot: 2
+  max_speakers_per_shot: 1
   soft_warn_zh_chars_per_sec: 3.0
   max_zh_chars_per_sec: 3.4
   soft_warn_en_words_per_sec: 2.5

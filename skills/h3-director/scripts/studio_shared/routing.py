@@ -16,6 +16,7 @@ def compute_shot_routing_advice(
     has_dialogue: bool,
     has_audio_ref: bool,
     has_ref_video: bool,
+    first_frame_kind: str | None = None,
 ) -> dict[str, Any]:
     """Return JSON-serializable routing advice without mutating shot state."""
     mode = str(current_mode or "r2v").strip().lower()
@@ -37,6 +38,22 @@ def compute_shot_routing_advice(
             "reason_zh": "当前镜头已绑定声线参考或动作参考视频，仅多图参考 (r2v) 模式生效。",
             "has_conflict_with_current": mode != "r2v",
             "blocked_switch_reasons": blocked_switch_reasons,
+        }
+
+    # Priority 1.5: Unpopulated environment first_frame on a character/dialogue shot
+    # causes FL2VA identity loss & flying-arc artifacts (proven by 2026-12-23 A/B/D/E ablation).
+    if (
+        first_frame_kind == "environment"
+        and (character_ref_count >= 1 or has_dialogue)
+        and first_frame_state in ("matched", "drifted")
+    ):
+        return {
+            "recommended_mode": "r2v",
+            "confidence": "strong",
+            "reason_code": "empty_env_first_frame_prefers_r2v",
+            "reason_zh": "当前首帧为无人空镜，但本镜包含角色或对白，直接走 i2v 易丢人物身份并引发伪影；建议改用多图参考 (r2v)，或先准备人物已在位的首帧再做 i2v。",
+            "has_conflict_with_current": mode != "r2v",
+            "blocked_switch_reasons": [],
         }
 
     # Priority 2: Matched-aspect first frame prefers i2v (FL2VA).

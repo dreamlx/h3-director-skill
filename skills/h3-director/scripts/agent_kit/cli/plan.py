@@ -749,7 +749,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ip.add_argument("--director-notes", default=None)
     ip.add_argument("--replace-mode", choices=("auto", "new_project"), default="auto")
     ip.add_argument("--expected-version", type=int, default=None)
-    ip.add_argument("--target-sec", type=float, default=60.0)
+    ip.add_argument(
+        "--target-sec",
+        type=float,
+        default=0.0,
+        help="Optional target total duration in seconds (0 disables duration mismatch warning).",
+    )
     ip.add_argument("--tolerance", type=float, default=4.0)
     ip.add_argument("--skip-audit", action="store_true", help="Skip creative warnings only (never skips schema checks).")
 
