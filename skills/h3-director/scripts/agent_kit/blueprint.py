@@ -535,6 +535,15 @@ def audit_blueprint(
                 f"Shot #{idx}: solo intent phrasing with {len(char_refs)} character refs bound in r2v; consider removing extra character ref or using i2v."
             )
 
+        if "dialogue" in s:
+            warnings.append(
+                f"Shot #{idx}: unexpected field 'dialogue' — 你是不是想写 'dialogue_text'？（该字段会被服务端忽略）"
+            )
+        if "speaker" in s:
+            warnings.append(
+                f"Shot #{idx}: unexpected field 'speaker' — 你是不是想写 'dialogue_speaker'？（该字段会被服务端忽略）"
+            )
+
         dialogue = str(s.get("dialogue_text") or "").strip()
         if dialogue:
             soft_s, hard_s = estimate_speech_seconds(dialogue, dialogue_limits)

@@ -33,10 +33,45 @@ def redact_secret(text: str, secret: str | None) -> str:
 
 
 class StudioClientError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int | None = None, uncertain_submit: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        uncertain_submit: bool = False,
+        code: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.uncertain_submit = uncertain_submit
+        self.code = code
+        self.context = dict(context) if context is not None else {}
+
+
+def _parse_error_envelope(
+    resp: httpx.Response,
+    api_key: str | None,
+) -> tuple[str, str | None, dict[str, Any]]:
+    code: str | None = None
+    context: dict[str, Any] = {}
+    detail_text = ""
+    try:
+        data = resp.json()
+        raw_detail = data.get("detail") if isinstance(data, dict) else data
+        if isinstance(raw_detail, dict) and ("code" in raw_detail or "message" in raw_detail):
+            if raw_detail.get("code") is not None:
+                code = str(raw_detail["code"])
+            msg = str(raw_detail.get("message") or raw_detail)
+            raw_ctx = raw_detail.get("context")
+            if isinstance(raw_ctx, dict):
+                context = raw_ctx
+            detail_text = f"[{code}] {msg}" if code else msg
+        else:
+            detail_text = str(raw_detail or data)
+    except Exception:
+        detail_text = resp.text[:300]
+    return redact_secret(detail_text, api_key), code, context
 
 
 class StudioClient:
@@ -129,18 +164,14 @@ class StudioClient:
             )
 
         if resp.status_code >= 400:
-            detail = ""
-            try:
-                data = resp.json()
-                detail = str(data.get("detail") or data)
-            except Exception:
-                detail = resp.text[:300]
-            detail = redact_secret(detail, self._api_key)
+            detail, err_code, err_ctx = _parse_error_envelope(resp, self._api_key)
             uncertain = mark_submit_uncertain and resp.status_code in (502, 503, 504, 520, 521, 522, 523, 524)
             raise StudioClientError(
                 f"HTTP {resp.status_code} on {method} {path}: {detail}",
                 status_code=resp.status_code,
                 uncertain_submit=uncertain,
+                code=err_code,
+                context=err_ctx,
             )
 
         try:
@@ -329,15 +360,12 @@ class StudioClient:
                 status_code=resp.status_code,
             )
         if resp.status_code >= 400:
-            detail = ""
-            try:
-                data = resp.json()
-                detail = str(data.get("detail") or data)
-            except Exception:
-                detail = resp.text[:300]
+            detail, err_code, err_ctx = _parse_error_envelope(resp, self._api_key)
             raise StudioClientError(
-                f"HTTP {resp.status_code} on image upload: {redact_secret(detail, self._api_key)}",
+                f"HTTP {resp.status_code} on image upload: {detail}",
                 status_code=resp.status_code,
+                code=err_code,
+                context=err_ctx,
             )
         return resp.json()
 
@@ -368,15 +396,12 @@ class StudioClient:
                 status_code=resp.status_code,
             )
         if resp.status_code >= 400:
-            detail = ""
-            try:
-                data = resp.json()
-                detail = str(data.get("detail") or data)
-            except Exception:
-                detail = resp.text[:300]
+            detail, err_code, err_ctx = _parse_error_envelope(resp, self._api_key)
             raise StudioClientError(
-                f"HTTP {resp.status_code} on image replace: {redact_secret(detail, self._api_key)}",
+                f"HTTP {resp.status_code} on image replace: {detail}",
                 status_code=resp.status_code,
+                code=err_code,
+                context=err_ctx,
             )
         return resp.json()
 
@@ -648,4 +673,96 @@ class StudioClient:
             json_body=payload,
             require_auth=True,
             timeout=300.0,
+        )
+
+    # --- v0.6.0 Image-First & Intent Rewrite API methods ---
+
+    def rewrite_project_intent(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/rewrite-intent",
+            json_body=payload,
+            require_auth=True,
+            timeout=120.0,
+        )
+
+    def get_image_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/image-jobs/{self._seg(job_id, 'job_id')}",
+            require_auth=True,
+        )
+
+    def submit_asset_generate_job(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/generate-jobs",
+            json_body=payload,
+            require_auth=True,
+            timeout=60.0,
+            mark_submit_uncertain=True,
+        )
+
+    def submit_asset_edit_image(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/edit-image",
+            json_body=payload,
+            require_auth=True,
+            timeout=60.0,
+            mark_submit_uncertain=True,
+        )
+
+    def select_asset_image_run(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/select-image-run",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def submit_asset_inspect_vision(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/inspect-vision",
+            json_body=payload,
+            require_auth=True,
+            timeout=60.0,
+            mark_submit_uncertain=True,
+        )
+
+    def confirm_asset_vision(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/confirm-vision",
+            json_body=payload,
+            require_auth=True,
+        )
+
+    def crop_asset(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/crop",
+            json_body=payload,
+            require_auth=True,
+            timeout=120.0,
+        )
+
+    def list_asset_image_runs(
+        self, asset_id: str, *, limit: int = 20, offset: int = 0
+    ) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/image-runs?limit={int(limit)}&offset={int(offset)}",
+            require_auth=True,
+        )
+
+    def compose_shot_keyframe(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/shots/{self._seg(shot_id, 'shot_id')}/compose-keyframe",
+            json_body=payload,
+            require_auth=True,
+            timeout=60.0,
+            mark_submit_uncertain=True,
         )

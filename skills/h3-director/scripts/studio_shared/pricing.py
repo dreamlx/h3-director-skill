@@ -110,3 +110,152 @@ def estimate_video_cost(
 
 def clear_pricing_cache() -> None:
     _load_h3_profile_cached.cache_clear()
+
+
+# --- v0.6.0 Image-First Pricing & Dual-Layer Keyframe Size Table ---
+
+IMAGE_PRICING_VERSION = "img-pricing-2026.12.23.1"
+
+# Provider generation sizes satisfy MiniMax-H3-Image V1 >= 655,360 px floor.
+# Final frame sizes strictly match video target ratios (3:4 and 4:3 require $0 center-crop).
+PROVIDER_GENERATION_SIZES: dict[str, str] = {
+    "9:16": "768x1344",
+    "16:9": "1344x768",
+    "1:1": "1024x1024",
+    "21:9": "1344x576",
+    "3:4": "896x1152",
+    "4:3": "1152x896",
+}
+
+FINAL_FRAME_SIZES: dict[str, str] = {
+    "9:16": "768x1344",
+    "16:9": "1344x768",
+    "1:1": "1024x1024",
+    "21:9": "1344x576",
+    "3:4": "864x1152",
+    "4:3": "1152x864",
+}
+
+
+def resolve_keyframe_sizes(ratio: str) -> dict[str, Any]:
+    """Return provider generation size, final keyframe size, and crop flag; raise ValueError on unknown ratio."""
+    key = str(ratio or "").strip()
+    if key not in PROVIDER_GENERATION_SIZES or key not in FINAL_FRAME_SIZES:
+        raise ValueError(f"unsupported_ratio: {ratio!r}")
+    gen_size = PROVIDER_GENERATION_SIZES[key]
+    final_size = FINAL_FRAME_SIZES[key]
+    return {
+        "ratio": key,
+        "provider_generation_size": gen_size,
+        "final_frame_size": final_size,
+        "needs_center_crop": gen_size != final_size,
+    }
+
+
+def estimate_image_operation_cost(
+    operation: str,
+    *,
+    n: int = 1,
+    ref_image_count: int = 0,
+    vision_engine: str = "default",
+) -> dict[str, Any]:
+    """Return structured v0.6.0 image/vision cost estimate with measured/estimated/unverified status."""
+    op = str(operation or "").strip()
+    qty = max(1, int(n))
+    refs = max(0, int(ref_image_count))
+
+    if op == "inspect_vision":
+        if vision_engine == "fast":
+            return {
+                "estimated_cost_usd": 0.004,
+                "estimated_cost_min_usd": 0.0028,
+                "estimated_cost_max_usd": 0.0053,
+                "estimate_status": "estimated",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        return {
+            "estimated_cost_usd": 0.0,
+            "estimated_cost_min_usd": 0.0,
+            "estimated_cost_max_usd": 0.0,
+            "estimate_status": "measured",
+            "pricing_version": IMAGE_PRICING_VERSION,
+        }
+
+    if op == "generate":
+        return {
+            "estimated_cost_usd": round(0.096 * qty, 4),
+            "estimated_cost_min_usd": round(0.090 * qty, 4),
+            "estimated_cost_max_usd": round(0.100 * qty, 4),
+            "estimate_status": "measured",
+            "pricing_version": IMAGE_PRICING_VERSION,
+        }
+
+    if op in ("edit", "keyframe_compose"):
+        # Calibrated against v0.6.0 Gate B real gateway billing (2026-12-23, estimate >= actual):
+        # 1r/n1=$0.212, 2r/n1=$0.348-$0.360, 2r/n2=$0.696, 4r/n1=$0.617.
+        if qty == 1 and refs == 1:
+            return {
+                "estimated_cost_usd": 0.215,
+                "estimated_cost_min_usd": 0.21,
+                "estimated_cost_max_usd": 0.215,
+                "estimate_status": "measured",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if qty == 1 and refs == 2:
+            return {
+                "estimated_cost_usd": 0.36,
+                "estimated_cost_min_usd": 0.346,
+                "estimated_cost_max_usd": 0.365,
+                "estimate_status": "measured",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if qty == 2 and refs == 2:
+            return {
+                "estimated_cost_usd": 0.7,
+                "estimated_cost_min_usd": 0.695,
+                "estimated_cost_max_usd": 0.72,
+                "estimate_status": "measured",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if qty == 1 and refs == 4:
+            return {
+                "estimated_cost_usd": 0.62,
+                "estimated_cost_min_usd": 0.615,
+                "estimated_cost_max_usd": 0.63,
+                "estimate_status": "measured",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if qty == 2 and refs == 1:
+            return {
+                "estimated_cost_usd": 0.43,
+                "estimated_cost_min_usd": 0.42,
+                "estimated_cost_max_usd": 0.44,
+                "estimate_status": "estimated",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if refs == 3 and qty in (1, 2):
+            return {
+                "estimated_cost_usd": round(0.49 * qty, 4),
+                "estimated_cost_min_usd": round(0.47 * qty, 4),
+                "estimated_cost_max_usd": round(0.51 * qty, 4),
+                "estimate_status": "estimated",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        if qty == 2 and refs == 4:
+            return {
+                "estimated_cost_usd": 1.24,
+                "estimated_cost_min_usd": 1.23,
+                "estimated_cost_max_usd": 1.26,
+                "estimate_status": "estimated",
+                "pricing_version": IMAGE_PRICING_VERSION,
+            }
+        base_min = 0.62 if refs >= 5 else (0.215 if refs <= 1 else 0.36)
+        return {
+            "estimated_cost_usd": None,
+            "estimated_cost_min_usd": round(base_min * qty, 4),
+            "estimated_cost_max_usd": None,
+            "estimate_status": "unverified",
+            "pricing_version": IMAGE_PRICING_VERSION,
+        }
+
+    raise ValueError(f"Unsupported image operation for pricing: {operation!r}")

@@ -93,24 +93,16 @@ def _resolve_lock_voice_targets(
 
     if speaker_raw:
         spk = speaker_raw.strip().lower()
-        asset_names = {
-            a["id"]: str(a.get("name") or "").strip().lower()
-            for a in (proj.get("assets") or [])
-            if a.get("kind") == "character"
-        }
         for s in proj.get("shots") or []:
             if not s.get("included", True) or s.get("mode") != "r2v":
                 continue
+            raw_speaker = str(s.get("dialogue_speaker") or "").strip().lower()
+            if raw_speaker:
+                if raw_speaker == spk:
+                    _add(s)
+                continue
             dlg = str(s.get("dialogue_text") or "").strip().lower()
-            dlg_match = (
-                dlg.startswith(f"{spk}:")
-                or dlg.startswith(f"{spk}：")
-                or f"{spk}:" in dlg
-                or f"{spk}：" in dlg
-                or (bool(dlg) and spk in dlg.split(":", 1)[0].split("：", 1)[0])
-            )
-            asset_match = any(spk in asset_names.get(aid, "") for aid in (s.get("asset_ids") or []))
-            if dlg_match or asset_match:
+            if dlg.startswith(f"{spk}:") or dlg.startswith(f"{spk}："):
                 _add(s)
 
     if (to_shots_raw or speaker_raw) and source_shot["id"] in seen_ids:
@@ -334,7 +326,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     lv.add_argument("--start-sec", type=float, default=None, help="Optional explicit seek start in seconds (default: auto-seek vocal band window).")
     lv.add_argument("--apply-all-r2v", action="store_true")
     lv.add_argument("--to-shots", default=None, help="Comma-separated 1-based shot indices or shot IDs to bind audio_asset_id.")
-    lv.add_argument("--speaker", default=None, help="Bind extracted voice ref only to included r2v shots matching this speaker name.")
+    lv.add_argument(
+        "--speaker",
+        default=None,
+        help="Bind extracted voice ref strictly to included r2v shots whose dialogue_speaker equals this name (falls back to explicit 'name:'/'name：' dialogue_text prefix only when dialogue_speaker is empty; never binds by asset_ids).",
+    )
 
     ex = sub.add_parser("export", parents=[parent], help="Export reel MP4, optional UTF-8 SRT, and optional CJK subtitle burn-in.")
     ex.add_argument("project")

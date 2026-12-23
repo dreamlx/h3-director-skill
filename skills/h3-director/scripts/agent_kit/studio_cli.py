@@ -51,6 +51,7 @@ from agent_kit.cli.plan import (  # noqa: F401
     cmd_import_plan,
     cmd_lexicon,
     cmd_plan,
+    cmd_rewrite_intent,
     cmd_status,
 )
 from agent_kit.cli.resources import (  # noqa: F401
@@ -61,7 +62,9 @@ from agent_kit.cli.resources import (  # noqa: F401
 from agent_kit.cli.shots import (  # noqa: F401
     cmd_assets_gen,
     cmd_compile_preview,
+    cmd_compose_keyframe,
     cmd_continue_frame,
+    cmd_image_job,
     cmd_patch_shot,
     cmd_revise_shot,
     cmd_select_run,
@@ -106,11 +109,14 @@ def main(argv: list[str] | None = None) -> int:
         "revise-shot": cmd_revise_shot,
         "import-plan": cmd_import_plan,
         "plan": cmd_plan,
+        "rewrite-intent": cmd_rewrite_intent,
         "project": cmd_project,
         "asset": cmd_asset,
         "preset": cmd_preset,
         "status": cmd_status,
         "assets-gen": cmd_assets_gen,
+        "compose-keyframe": cmd_compose_keyframe,
+        "image-job": cmd_image_job,
         "shot-gen": cmd_shot_gen,
         "select-run": cmd_select_run,
         "inspect-shot": cmd_inspect_shot,
@@ -134,7 +140,13 @@ def main(argv: list[str] | None = None) -> int:
         api_key = os.environ.get("STUDIO_API_KEY", "").strip() or None
         msg = redact_secret(str(exc), api_key)
         if args.json:
-            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+            err_payload: dict[str, object] = {"ok": False, "error": msg}
+            if isinstance(exc, StudioClientError):
+                if exc.code:
+                    err_payload["code"] = exc.code
+                if exc.context:
+                    err_payload["context"] = exc.context
+            print(json.dumps(err_payload, ensure_ascii=False))
             print(f"ERROR: {msg}", file=sys.stderr)
         else:
             print(f"ERROR: {msg}", file=sys.stderr)

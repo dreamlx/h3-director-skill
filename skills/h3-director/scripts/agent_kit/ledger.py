@@ -60,6 +60,28 @@ CREATE TABLE IF NOT EXISTS operations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ops_proj_shot ON operations(project_id, shot_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS image_operations (
+    operation_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_slot TEXT,
+    operation TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    requested_n INTEGER NOT NULL DEFAULT 1,
+    reserved_micro_usd INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+    estimate_status TEXT NOT NULL DEFAULT 'measured',
+    is_unverified INTEGER NOT NULL DEFAULT 0,
+    job_id TEXT,
+    state TEXT NOT NULL,
+    error_message TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_img_ops_proj ON image_operations(project_id, created_at DESC);
 """
 
 
@@ -478,6 +500,129 @@ class StudioLedger:
         finally:
             conn.close()
 
+    def record_image_operation(
+        self,
+        *,
+        project_id: str,
+        target_type: str,
+        target_id: str,
+        operation: str,
+        idempotency_key: str,
+        requested_n: int = 1,
+        pricing: dict[str, Any] | None = None,
+        target_slot: str | None = None,
+        job_id: str | None = None,
+        state: str = "queued",
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        """Record an image/vision operation estimate in image_operations (isolated from video operations)."""
+        p = pricing or {}
+        est_status = str(p.get("estimate_status") or "unverified")
+        raw_cost = p.get("estimated_cost_usd")
+        if raw_cost is not None:
+            est_cost = float(raw_cost)
+            is_unverified = 1 if est_status == "unverified" else 0
+        else:
+            min_cost = p.get("estimated_cost_min_usd")
+            est_cost = float(min_cost) if min_cost is not None else 0.0
+            is_unverified = 1
+            est_status = "unverified"
+        reserve_micro = usd_to_micro(max(0.0, est_cost))
+        op_id = f"imgop_{uuid.uuid4().hex[:12]}"
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO image_operations (
+                    operation_id, project_id, target_type, target_id, target_slot,
+                    operation, idempotency_key, requested_n, reserved_micro_usd,
+                    estimated_cost_usd, estimate_status, is_unverified, job_id,
+                    state, error_message, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(idempotency_key) DO UPDATE SET
+                    job_id = COALESCE(excluded.job_id, image_operations.job_id),
+                    state = excluded.state,
+                    error_message = COALESCE(excluded.error_message, image_operations.error_message),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    op_id,
+                    project_id,
+                    target_type,
+                    target_id,
+                    target_slot,
+                    operation,
+                    idempotency_key,
+                    int(requested_n),
+                    reserve_micro,
+                    micro_to_usd(reserve_micro),
+                    est_status,
+                    is_unverified,
+                    job_id,
+                    state,
+                    error_message[:400] if error_message else None,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM image_operations WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            conn.execute("COMMIT")
+            return dict(row) if row else {"operation_id": op_id, "idempotency_key": idempotency_key}
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def update_image_operation_status(
+        self,
+        idempotency_key: str,
+        state: str,
+        *,
+        job_id: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if job_id is not None:
+                conn.execute(
+                    """
+                    UPDATE image_operations
+                    SET state = ?, job_id = ?, error_message = ?, updated_at = ?
+                    WHERE idempotency_key = ?
+                    """,
+                    (state, job_id, error_message[:400] if error_message else None, now, idempotency_key),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE image_operations
+                    SET state = ?, error_message = ?, updated_at = ?
+                    WHERE idempotency_key = ?
+                    """,
+                    (state, error_message[:400] if error_message else None, now, idempotency_key),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
     def get_budget_summary(self, project_id: str) -> dict[str, Any]:
         conn = self._connect()
         try:
@@ -490,6 +635,22 @@ class StudioLedger:
                 """,
                 (project_id, *LEDGER_COMMITTED_STATES),
             ).fetchone()
+            img_tot = conn.execute(
+                """
+                SELECT COALESCE(SUM(reserved_micro_usd), 0) AS img_micro,
+                       COALESCE(MAX(is_unverified), 0) AS has_unverified
+                FROM image_operations
+                WHERE project_id = ? AND state NOT IN ('failed', 'cancelled')
+                """,
+                (project_id,),
+            ).fetchone()
+            img_ops = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM image_operations WHERE project_id = ? ORDER BY created_at DESC LIMIT 50",
+                    (project_id,),
+                ).fetchall()
+            ]
             depths = {
                 r["shot_id"]: int(r["depth"])
                 for r in conn.execute(
@@ -521,13 +682,20 @@ class StudioLedger:
                 ).fetchall()
             ]
             total_micro = int(tot["total_micro"] or 0)
+            img_micro = int(img_tot["img_micro"] or 0) if img_tot else 0
+            img_unverified = bool(img_tot["has_unverified"]) if img_tot else False
             return {
                 "scope": "local_cli_estimated_usd_only",
                 "committed_micro_usd": total_micro,
                 "committed_usd": micro_to_usd(total_micro),
+                "image_committed_micro_usd": img_micro,
+                "image_committed_usd": micro_to_usd(img_micro),
+                "image_has_unverified": img_unverified,
+                "total_estimated_usd": micro_to_usd(total_micro + img_micro),
                 "shot_depths": depths,
                 "shot_tier_depths": tier_depths,
                 "operations": ops,
+                "image_operations": img_ops,
             }
         finally:
             conn.close()

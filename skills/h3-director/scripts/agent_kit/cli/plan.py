@@ -15,7 +15,7 @@ from agent_kit.blueprint import (
     query_local_lexicon,
     run_director_static_audit,
 )
-from agent_kit.client import StudioClientError
+from agent_kit.client import StudioClientError, compute_brief_source_digest
 from agent_kit.media_tools import check_ffmpeg_capabilities
 
 from . import common
@@ -412,6 +412,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"Project {proj['id']} ({proj['title']}) | ratio={proj['ratio']} style={proj['style_preset']} v{proj.get('plan_version')}",
         f"Local CLI committed estimate: ${summary['committed_usd']:.4f} (scope: local_cli_estimated_usd_only)",
     ]
+    if summary.get("image_committed_usd", 0.0) > 0 or summary.get("image_has_unverified"):
+        unv = " [contains unverified]" if summary.get("image_has_unverified") else ""
+        lines.append(
+            f"Local CLI image estimate: ${summary.get('image_committed_usd', 0.0):.4f}{unv} "
+            f"(combined=${summary.get('total_estimated_usd', summary['committed_usd']):.4f})"
+        )
     for sr in shot_rows:
         mark = "ON" if sr["included"] else "SKIP"
         lines.append(
@@ -604,6 +610,66 @@ def cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rewrite_intent(args: argparse.Namespace) -> int:
+    story_override = common._read_optional_story(
+        getattr(args, "story", None), getattr(args, "story_file", None)
+    )
+    notes_override = getattr(args, "director_notes", None)
+    apply_changes = bool(getattr(args, "apply", False))
+    expected_updated_at = getattr(args, "expected_updated_at", None)
+
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        raw_story = story_override if story_override is not None else str(proj.get("raw_story") or "")
+        director_notes = (
+            notes_override if notes_override is not None else str(proj.get("director_notes") or "")
+        )
+        res = client.rewrite_project_intent(
+            args.project,
+            {"raw_story": raw_story, "director_notes": director_notes},
+        )
+        digest = str(res.get("brief_source_digest") or compute_brief_source_digest(raw_story))
+        director_brief = str(res.get("director_brief") or "")
+        intent_hints = res.get("intent_hints")
+        applied = False
+        updated_project = None
+        if apply_changes:
+            patch_payload: dict[str, Any] = {
+                "director_brief": director_brief,
+                "brief_source_digest": digest,
+            }
+            if intent_hints is not None:
+                patch_payload["intent_hints"] = intent_hints
+            if expected_updated_at is not None:
+                patch_payload["expected_updated_at"] = float(expected_updated_at)
+            updated_project = client.update_project(args.project, patch_payload)
+            applied = True
+
+    out: dict[str, Any] = {
+        "project_id": args.project,
+        "applied": applied,
+        "director_brief": director_brief,
+        "brief_source_digest": digest,
+        "intent_hints": intent_hints,
+        "model": res.get("model"),
+        "elapsed_sec": res.get("elapsed_sec"),
+    }
+    if updated_project is not None:
+        out["updated_at"] = updated_project.get("updated_at")
+    mode_tag = "APPLIED" if applied else "PREVIEW (pass --apply to write back)"
+    lines = [
+        f"Rewrite intent {args.project} [{mode_tag}] digest={digest} model={res.get('model')}",
+        f"Brief: {director_brief}",
+    ]
+    if isinstance(intent_hints, dict):
+        lines.append(
+            f"Hints: genre={intent_hints.get('genre_zh')} style={intent_hints.get('recommended_style')} "
+            f"ratio={intent_hints.get('recommended_ratio')} shots={intent_hints.get('suggested_shot_count')}"
+        )
+    common._emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
 def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sub.add_parser("doctor", parents=[parent], help="Check Studio connectivity, FFmpeg capabilities, and auth.")
 
@@ -663,3 +729,15 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pl.add_argument("--wait", action="store_true", help="Poll until the plan job finishes.")
     pl.add_argument("--poll-sec", type=float, default=2.5)
     pl.add_argument("--timeout-sec", type=float, default=720.0)
+
+    ri = sub.add_parser(
+        "rewrite-intent",
+        parents=[parent],
+        help="$0 stateless 27B intent recognition & visualizable brief rewrite (pass --apply to save).",
+    )
+    ri.add_argument("project")
+    ri.add_argument("--story", default=None, help="Optional raw story override.")
+    ri.add_argument("--story-file", default=None, help="Optional UTF-8 file containing raw story override.")
+    ri.add_argument("--director-notes", default=None, help="Optional director notes override.")
+    ri.add_argument("--apply", action="store_true", help="Persist director_brief, brief_source_digest, and intent_hints via PATCH /api/projects/{id}.")
+    ri.add_argument("--expected-updated-at", type=float, default=None, help="Optional CAS guard when --apply is set.")

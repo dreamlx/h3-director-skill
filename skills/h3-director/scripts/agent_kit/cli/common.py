@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from agent_kit.ledger import StudioLedger, compute_namespace, ledger_db_path
 
 TERMINAL_RUN_STATES = frozenset({"succeeded", "failed", "cancelled", "unknown_submit"})
 INFLIGHT_RUN_STATES = frozenset({"submitting", "queued", "running", "downloading"})
+TERMINAL_IMAGE_JOB_STATES = frozenset({"succeeded", "partial", "failed", "download_failed", "unknown_submit"})
+INFLIGHT_IMAGE_JOB_STATES = frozenset({"queued", "submitting", "downloading"})
 
 ALLOWED_SHOT_PATCH_FIELDS = frozenset(
     {
@@ -226,3 +229,73 @@ def _ensure_cached_video(client: StudioClient, args: argparse.Namespace, project
     if dest.is_file() and dest.stat().st_size > 0:
         return dest
     return client.download_studio_media(video_url, dest, verify_video=True)
+
+
+def poll_image_job(
+    client: StudioClient,
+    job_id: str,
+    *,
+    timeout_sec: float = 180.0,
+    poll_sec: float = 2.0,
+    initial_job: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """
+    Poll GET /api/image-jobs/{job_id} until terminal state or timeout.
+    Returns (job_dict, timed_out). Never resubmits any paid request on timeout.
+    """
+    if initial_job and initial_job.get("status") in TERMINAL_IMAGE_JOB_STATES:
+        return initial_job, False
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    interval = max(0.0, float(poll_sec))
+    last_job: dict[str, Any] = dict(initial_job or {"job_id": job_id, "status": "queued"})
+    while True:
+        cur = client.get_image_job(job_id)
+        last_job = cur
+        if cur.get("status") in TERMINAL_IMAGE_JOB_STATES:
+            return cur, False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return last_job, True
+        time.sleep(min(interval, remaining))
+
+
+def format_pricing_note(pricing: dict[str, Any] | None) -> str:
+    if not isinstance(pricing, dict):
+        return "pricing=unknown"
+    status = str(pricing.get("estimate_status") or "unverified")
+    cost = pricing.get("estimated_cost_usd")
+    min_c = pricing.get("estimated_cost_min_usd")
+    if cost is not None:
+        return f"est=${float(cost):.4f} ({status})"
+    if min_c is not None:
+        return f"est>=${float(min_c):.4f} ({status}, unverified upper bound)"
+    return f"est=unknown ({status})"
+
+
+def format_image_job_summary_lines(job: dict[str, Any]) -> list[str]:
+    jid = job.get("job_id") or job.get("id") or "?"
+    status = job.get("status") or "unknown"
+    lines = [
+        f"Image job {jid}: status={status} succeeded={job.get('succeeded_count', 0)}/{job.get('requested_n', 1)} "
+        f"failed={job.get('failed_count', 0)} applied={job.get('applied', False)}"
+    ]
+    if job.get("apply_reason"):
+        lines.append(f"  apply_reason={job['apply_reason']}")
+    if job.get("error_code") or job.get("error_message"):
+        lines.append(f"  error: [{job.get('error_code') or 'error'}] {job.get('error_message') or ''}")
+    if status == "unknown_submit":
+        lines.append(
+            "  CRITICAL: job is unknown_submit — DO NOT automatically retry! Verify upstream status/billing manually first."
+        )
+    res = job.get("result")
+    if isinstance(res, dict):
+        if res.get("image_run_ids"):
+            lines.append(f"  image_run_ids={res['image_run_ids']} current={res.get('current_image_run_id')}")
+        for pe in res.get("partial_errors") or []:
+            lines.append(f"  partial_error[{pe.get('index')}]: [{pe.get('code')}] {pe.get('message')}")
+        if isinstance(res.get("routing_advice"), dict):
+            ra = res["routing_advice"]
+            lines.append(
+                f"  routing_advice: recommended={ra.get('recommended_mode')} ({ra.get('reason_code')}) — {ra.get('reason_zh')}"
+            )
+    return lines

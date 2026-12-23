@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import stat
+import uuid
 from pathlib import Path
 from typing import Any
 
 from agent_kit.client import StudioClientError
+from studio_shared.pricing import estimate_image_operation_cost
 
 from . import common
 
@@ -267,6 +271,401 @@ def cmd_asset(args: argparse.Namespace) -> int:
             common._emit(out, as_json=args.json, text=f"Deleted asset {target['id']}{note}.")
             return 0
 
+        if action == "image-runs":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            res = client.list_asset_image_runs(
+                target["id"], limit=int(args.limit), offset=int(args.offset)
+            )
+            items = res.get("items") or []
+            lines = [f"Image runs for {target['id']} ({len(items)}/{res.get('total', len(items))}):"]
+            for ir in items:
+                lines.append(
+                    f"  - {ir.get('id')} | {ir.get('status')} | op={ir.get('operation')} fmt={ir.get('asset_format')} sel={ir.get('selection_source') or '-'}"
+                )
+            common._emit(res, as_json=args.json, text="\n".join(lines))
+            return 0
+
+        if action == "select-run":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            exp_ts = target.get("updated_at")
+            if exp_ts is None:
+                raise StudioClientError(f"Asset {target['id']} is missing updated_at for CAS.")
+            updated = client.select_asset_image_run(
+                target["id"],
+                {
+                    "image_run_id": args.run,
+                    "expected_updated_at": float(exp_ts),
+                    "selection_source": args.source,
+                },
+            )
+            common._emit(
+                updated,
+                as_json=args.json,
+                text=(
+                    f"Selected image run {args.run} for asset {updated.get('id')} "
+                    f"(fmt={updated.get('asset_format')}, vision_confirmed={updated.get('vision_confirmed')})."
+                ),
+            )
+            return 0
+
+        if action == "edit":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            include_self = not bool(args.no_self)
+            ref_ids: list[str] | None = None
+            if args.refs is not None:
+                raw_refs = args.refs.strip()
+                if not raw_refs:
+                    ref_ids = []
+                else:
+                    ref_ids = []
+                    for tok in (t.strip() for t in raw_refs.split(",") if t.strip()):
+                        found_ref = common._find_asset(proj, tok)
+                        if found_ref["id"] not in ref_ids:
+                            ref_ids.append(str(found_ref["id"]))
+            if not include_self and (ref_ids is None or len(ref_ids) == 0):
+                raise StudioClientError(
+                    "Refusing empty reference set: pass --refs when --no-self is set."
+                )
+            ordered_ids: list[str] = []
+            if include_self:
+                ordered_ids.append(str(target["id"]))
+            for rid in ref_ids or []:
+                if rid not in ordered_ids:
+                    ordered_ids.append(rid)
+            ratio_val = args.ratio or proj.get("ratio")
+            pricing = estimate_image_operation_cost(
+                "edit", n=int(args.n), ref_image_count=len(ordered_ids)
+            )
+            idem_key = f"cli-edit-{target['id']}-{uuid.uuid4().hex[:12]}"
+            payload: dict[str, Any] = {
+                "idempotency_key": idem_key,
+                "prompt_en": args.prompt,
+                "n": int(args.n),
+                "expected_updated_at": float(target["updated_at"]),
+                "include_self_as_primary": include_self,
+                "reference_asset_ids": ref_ids,
+                "target_format": args.format,
+                "ratio": ratio_val,
+            }
+            if args.dry_run:
+                out = {
+                    "dry_run": True,
+                    "asset_id": target["id"],
+                    "request": payload,
+                    "resolved_reference_ids": ordered_ids,
+                    "pricing": pricing,
+                }
+                common._emit(
+                    out,
+                    as_json=args.json,
+                    text=(
+                        f"DRY RUN asset edit {target['id']}: n={args.n} refs={len(ordered_ids)} "
+                        f"format={args.format} ratio={ratio_val} {common.format_pricing_note(pricing)}"
+                    ),
+                )
+                return 0
+
+            ledger = common.get_ledger(args)
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(target["id"]),
+                operation="edit",
+                idempotency_key=idem_key,
+                requested_n=int(args.n),
+                pricing=pricing,
+                state="submitting",
+            )
+            try:
+                resp = client.submit_asset_edit_image(target["id"], payload)
+            except StudioClientError as exc:
+                if exc.uncertain_submit:
+                    ledger.update_image_operation_status(
+                        idem_key, "unknown_submit", error_message=str(exc)
+                    )
+                    raise StudioClientError(
+                        f"Asset edit submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
+                        status_code=exc.status_code,
+                        uncertain_submit=True,
+                        code=exc.code,
+                        context=exc.context,
+                    ) from exc
+                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
+                raise
+
+            job_id = str(resp.get("job_id") or "")
+            eff_pricing = resp.get("pricing") or pricing
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(target["id"]),
+                operation="edit",
+                idempotency_key=idem_key,
+                requested_n=int(args.n),
+                pricing=eff_pricing,
+                job_id=job_id or None,
+                state=str(resp.get("status") or "queued"),
+            )
+            if args.wait and job_id:
+                final_job, timed_out = common.poll_image_job(
+                    client,
+                    job_id,
+                    timeout_sec=float(args.timeout_sec),
+                    poll_sec=float(args.poll_sec),
+                    initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
+                )
+                if timed_out:
+                    ledger.update_image_operation_status(
+                        idem_key, str(final_job.get("status") or "queued"), job_id=job_id
+                    )
+                    out_to = {
+                        "ok": False,
+                        "timed_out": True,
+                        "job_id": job_id,
+                        "status": final_job.get("status"),
+                        "pricing": eff_pricing,
+                        "note": "Wait timed out; job was NOT resubmitted. Poll with `studio image-job status`.",
+                    }
+                    common._emit(
+                        out_to,
+                        as_json=args.json,
+                        text=f"WAIT TIMEOUT for edit job {job_id} (NOT resubmitted). Check `studio image-job status {job_id}`.",
+                    )
+                    return 1
+                ledger.update_image_operation_status(
+                    idem_key,
+                    str(final_job.get("status") or "failed"),
+                    job_id=job_id,
+                    error_message=final_job.get("error_message"),
+                )
+                lines = [
+                    *common.format_image_job_summary_lines(final_job),
+                    f"  {common.format_pricing_note(eff_pricing)}",
+                ]
+                common._emit(
+                    {**final_job, "pricing": eff_pricing},
+                    as_json=args.json,
+                    text="\n".join(lines),
+                )
+                return 0 if final_job.get("status") in ("succeeded", "partial") else 1
+
+            lines = [
+                f"Submitted edit job {job_id} (status={resp.get('status')}) {common.format_pricing_note(eff_pricing)}.",
+                f"Poll with: studio image-job wait {job_id}",
+            ]
+            common._emit(resp, as_json=args.json, text="\n".join(lines))
+            return 0 if resp.get("status") != "unknown_submit" else 1
+
+        if action == "inspect-vision":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            export_ctx = getattr(args, "export_context", None)
+            if export_ctx is not None:
+                ctx_payload: dict[str, Any] = {
+                    "cost_usd": 0.0,
+                    "upstream_called": False,
+                    "project_id": proj["id"],
+                    "target_ratio": proj.get("ratio"),
+                    "asset": {
+                        "id": target.get("id"),
+                        "name": target.get("name"),
+                        "kind": target.get("kind"),
+                        "asset_format": target.get("asset_format") or "standard",
+                        "role_note": target.get("role_note") or "",
+                        "updated_at": target.get("updated_at"),
+                        "media_path": target.get("media_path"),
+                        "image_url": target.get("image_url"),
+                        "file_exists": bool(target.get("file_exists")),
+                        "current_image_run_id": target.get("current_image_run_id"),
+                        "vision_confirmed": bool(target.get("vision_confirmed")),
+                        "vision_card": target.get("vision_card"),
+                    },
+                }
+                if export_ctx and export_ctx != "-":
+                    out_path = Path(export_ctx)
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_text(
+                        json.dumps(ctx_payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    common._emit(
+                        {
+                            "ok": True,
+                            "cost_usd": 0.0,
+                            "upstream_called": False,
+                            "context_path": str(out_path),
+                            "asset_id": target.get("id"),
+                        },
+                        as_json=args.json,
+                        text=f"Exported $0 vision context for {target.get('id')} to {out_path}.",
+                    )
+                    return 0
+                common._emit(ctx_payload, as_json=True)
+                return 0
+
+            pricing = estimate_image_operation_cost(
+                "inspect_vision", n=1, vision_engine=args.engine
+            )
+            idem_key = f"cli-vis-{target['id']}-{uuid.uuid4().hex[:12]}"
+            payload = {
+                "idempotency_key": idem_key,
+                "engine": args.engine,
+                "expected_updated_at": float(target["updated_at"])
+                if target.get("updated_at") is not None
+                else None,
+            }
+            ledger = common.get_ledger(args)
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(target["id"]),
+                operation="inspect_vision",
+                idempotency_key=idem_key,
+                requested_n=1,
+                pricing=pricing,
+                state="submitting",
+            )
+            try:
+                resp = client.submit_asset_inspect_vision(target["id"], payload)
+            except StudioClientError as exc:
+                if exc.uncertain_submit:
+                    ledger.update_image_operation_status(
+                        idem_key, "unknown_submit", error_message=str(exc)
+                    )
+                    raise StudioClientError(
+                        f"Vision inspect submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
+                        status_code=exc.status_code,
+                        uncertain_submit=True,
+                        code=exc.code,
+                        context=exc.context,
+                    ) from exc
+                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
+                raise
+
+            job_id = str(resp.get("job_id") or "")
+            eff_pricing = resp.get("pricing") or pricing
+            ledger.record_image_operation(
+                project_id=proj["id"],
+                target_type="asset",
+                target_id=str(target["id"]),
+                operation="inspect_vision",
+                idempotency_key=idem_key,
+                requested_n=1,
+                pricing=eff_pricing,
+                job_id=job_id or None,
+                state=str(resp.get("status") or "queued"),
+            )
+            if args.wait and job_id:
+                final_job, timed_out = common.poll_image_job(
+                    client,
+                    job_id,
+                    timeout_sec=float(args.timeout_sec),
+                    poll_sec=float(args.poll_sec),
+                    initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
+                )
+                if timed_out:
+                    ledger.update_image_operation_status(
+                        idem_key, str(final_job.get("status") or "queued"), job_id=job_id
+                    )
+                    common._emit(
+                        {
+                            "ok": False,
+                            "timed_out": True,
+                            "job_id": job_id,
+                            "status": final_job.get("status"),
+                            "note": "Wait timed out; job was NOT resubmitted.",
+                        },
+                        as_json=args.json,
+                        text=f"WAIT TIMEOUT for vision job {job_id} (NOT resubmitted). Check `studio image-job status {job_id}`.",
+                    )
+                    return 1
+                ledger.update_image_operation_status(
+                    idem_key,
+                    str(final_job.get("status") or "failed"),
+                    job_id=job_id,
+                    error_message=final_job.get("error_message"),
+                )
+                common._emit(
+                    {**final_job, "pricing": eff_pricing},
+                    as_json=args.json,
+                    text="\n".join(common.format_image_job_summary_lines(final_job)),
+                )
+                return 0 if final_job.get("status") == "succeeded" else 1
+
+            common._emit(
+                resp,
+                as_json=args.json,
+                text=(
+                    f"Submitted vision inspect job {job_id} (engine={args.engine}, status={resp.get('status')}) "
+                    f"{common.format_pricing_note(eff_pricing)}."
+                ),
+            )
+            return 0 if resp.get("status") != "unknown_submit" else 1
+
+        if action == "confirm-vision":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            payload = {
+                "card_id": args.card,
+                "expected_updated_at": float(target["updated_at"]),
+                "apply_to_role_note": bool(args.apply_role_note),
+                "appearance_summary_override": args.summary_override,
+            }
+            updated = client.confirm_asset_vision(target["id"], payload)
+            common._emit(
+                updated,
+                as_json=args.json,
+                text=f"Confirmed vision card {args.card} for asset {updated.get('id')} (vision_confirmed={updated.get('vision_confirmed')}).",
+            )
+            return 0
+
+        if action == "crop":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            box_obj: dict[str, float] | None = None
+            if args.mode == "ratio_center":
+                if not args.ratio:
+                    raise StudioClientError("--mode ratio_center requires --ratio.")
+            elif args.mode == "normalized_box":
+                if not args.box:
+                    raise StudioClientError("--mode normalized_box requires --box x,y,w,h.")
+                parts = [p.strip() for p in str(args.box).split(",")]
+                if len(parts) != 4:
+                    raise StudioClientError("--box must have exactly 4 comma-separated floats: x,y,w,h.")
+                try:
+                    nums = [float(p) for p in parts]
+                except ValueError as exc:
+                    raise StudioClientError("--box coordinates must be valid numbers.") from exc
+                if not all(math.isfinite(n) for n in nums):
+                    raise StudioClientError("--box coordinates must be finite numbers.")
+                box_obj = {"x": nums[0], "y": nums[1], "w": nums[2], "h": nums[3]}
+            replace_shot_id: str | None = None
+            if args.replace_in_shot:
+                replace_shot_id = str(common._find_shot(proj, args.replace_in_shot)["id"])
+            payload = {
+                "mode": args.mode,
+                "save_as": "replace" if args.replace else "new_user_ref",
+                "target_ratio": args.ratio,
+                "box": box_obj,
+                "expected_updated_at": float(target["updated_at"]),
+                "name": args.name,
+                "replace_in_shot_id": replace_shot_id,
+            }
+            res = client.crop_asset(target["id"], payload)
+            new_a = res.get("asset") or {}
+            common._emit(
+                res,
+                as_json=args.json,
+                text=(
+                    f"Cropped asset {target['id']} -> {new_a.get('id')} "
+                    f"({res.get('output_size')}, mode={args.mode}, save_as={payload['save_as']})."
+                ),
+            )
+            return 0
+
     raise StudioClientError(f"Unknown asset action: {action}")
 
 
@@ -399,7 +798,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_l.add_argument("project")
     ast_l.add_argument(
         "--kind",
-        choices=("character", "environment", "user_ref", "voice_ref", "bgm_audio", "ref_video"),
+        choices=("character", "environment", "user_ref", "shot_keyframe", "voice_ref", "bgm_audio", "ref_video"),
         default=None,
     )
 
@@ -427,6 +826,64 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_dl.add_argument("project")
     ast_dl.add_argument("asset", help="Asset ID or exact name.")
     ast_dl.add_argument("--unbind-shots", action="store_true")
+
+    ast_ir = ast_sub.add_parser("image-runs", parents=[parent], help="List paginated candidate image_runs for an asset.")
+    ast_ir.add_argument("project")
+    ast_ir.add_argument("asset", help="Asset ID or exact name.")
+    ast_ir.add_argument("--limit", type=int, default=20)
+    ast_ir.add_argument("--offset", type=int, default=0)
+
+    ast_sr = ast_sub.add_parser("select-run", parents=[parent], help="CAS-switch an asset's active image to a succeeded candidate image_run.")
+    ast_sr.add_argument("project")
+    ast_sr.add_argument("asset", help="Asset ID or exact name.")
+    ast_sr.add_argument("--run", required=True, help="Target image_run_id.")
+    ast_sr.add_argument("--source", choices=("user_selected", "agent_selected"), default="agent_selected")
+
+    ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v1/images/edits image edit job (supports multi-ref & --dry-run).")
+    ast_ed.add_argument("project")
+    ast_ed.add_argument("asset", help="Target asset ID or exact name.")
+    ast_ed.add_argument("--prompt", required=True, help="Edit instruction prompt (English recommended).")
+    ast_ed.add_argument("--refs", default=None, help="Comma-separated reference asset IDs or exact names.")
+    ast_ed.add_argument("--format", choices=("standard", "turnaround_4view"), default="standard")
+    ast_ed.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ast_ed.add_argument("--ratio", default=None, help="Target ratio override (defaults to project ratio).")
+    ast_ed.add_argument("--no-self", action="store_true", help="Do not prepend the target asset itself as primary image.")
+    ast_ed.add_argument("--dry-run", action="store_true", help="Print sanitized request and cost estimate without calling paid API.")
+    ast_ed.add_argument("--wait", action="store_true", help="Poll image job until terminal status or timeout.")
+    ast_ed.add_argument("--poll-sec", type=float, default=2.0)
+    ast_ed.add_argument("--timeout-sec", type=float, default=180.0)
+
+    ast_iv = ast_sub.add_parser("inspect-vision", parents=[parent], help="Run vision card inspection or $0 --export-context for local Agent reading.")
+    ast_iv.add_argument("project")
+    ast_iv.add_argument("asset", help="Asset ID or exact name.")
+    ast_iv.add_argument("--engine", choices=("default", "fast"), default="default")
+    ast_iv.add_argument(
+        "--export-context",
+        nargs="?",
+        const="-",
+        default=None,
+        help="Zero-cost export of asset image metadata/path for local Agent vision reading ('-' for stdout).",
+    )
+    ast_iv.add_argument("--wait", action="store_true")
+    ast_iv.add_argument("--poll-sec", type=float, default=2.0)
+    ast_iv.add_argument("--timeout-sec", type=float, default=180.0)
+
+    ast_cv = ast_sub.add_parser("confirm-vision", parents=[parent], help="Confirm an asset's latest vision card with CAS card_id binding.")
+    ast_cv.add_argument("project")
+    ast_cv.add_argument("asset", help="Asset ID or exact name.")
+    ast_cv.add_argument("--card", required=True, help="card_id from the asset's current vision_card.")
+    ast_cv.add_argument("--apply-role-note", action="store_true", help="Write summary into asset role_note.")
+    ast_cv.add_argument("--summary-override", default=None, help="Optional summary override when --apply-role-note is set.")
+
+    ast_cr = ast_sub.add_parser("crop", parents=[parent], help="$0 local FFmpeg image crop (ratio_center or normalized_box).")
+    ast_cr.add_argument("project")
+    ast_cr.add_argument("asset", help="Asset ID or exact name.")
+    ast_cr.add_argument("--mode", choices=("ratio_center", "normalized_box"), required=True)
+    ast_cr.add_argument("--ratio", default=None, help="Target ratio for ratio_center (e.g. 9:16, 3:4, 16:9).")
+    ast_cr.add_argument("--box", default=None, help="Normalized crop box 'x,y,w,h' for normalized_box mode.")
+    ast_cr.add_argument("--replace", action="store_true", help="Replace source asset in place (default creates new user_ref).")
+    ast_cr.add_argument("--name", default=None, help="Optional name for new cropped user_ref asset.")
+    ast_cr.add_argument("--replace-in-shot", default=None, help="Shot index or ID in which to replace the source asset ref.")
 
     # studio preset <list|create|update|delete>
     pr = sub.add_parser("preset", parents=[parent], help="Manage built-in and custom style presets.")
