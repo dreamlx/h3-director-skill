@@ -180,6 +180,26 @@ def cmd_export(args: argparse.Namespace) -> int:
     bgm_arg = getattr(args, "bgm", None)
     if bgm_offset_sec > 0.0 and not bgm_arg:
         raise StudioClientError("--bgm-offset-sec > 0 requires --bgm.")
+    bgm_dips_raw = getattr(args, "bgm_dips_json", None)
+    bgm_dips_list: list[dict[str, Any]] | None = None
+    if bgm_dips_raw:
+        if not bgm_arg:
+            raise StudioClientError("--bgm-dips-json requires --bgm.")
+        import json as _json
+
+        cand_path = Path(bgm_dips_raw)
+        txt = cand_path.read_text(encoding="utf-8") if cand_path.is_file() else str(bgm_dips_raw)
+        try:
+            parsed_dips = _json.loads(txt)
+        except _json.JSONDecodeError as exc:
+            raise StudioClientError(f"Invalid --bgm-dips-json: {exc}") from exc
+        if not isinstance(parsed_dips, list):
+            raise StudioClientError("--bgm-dips-json must be a JSON array.")
+        bgm_dips_list = parsed_dips
+    ambience_arg = getattr(args, "ambience_asset", None)
+    ambience_volume_db = float(getattr(args, "ambience_volume_db", -24.0))
+    if not math.isfinite(ambience_volume_db) or ambience_volume_db < -48.0 or ambience_volume_db > 0.0:
+        raise StudioClientError("--ambience-volume-db must be a finite number between -48 and 0.")
     dialogue_protection = getattr(args, "dialogue_protection", None)
     protect_flag = bool(getattr(args, "protect_dialogue", False))
     if dialogue_protection is not None and protect_flag and dialogue_protection != "extend_picture":
@@ -194,6 +214,7 @@ def cmd_export(args: argparse.Namespace) -> int:
             "audio_fade_ms": audio_fade_ms,
             "normalize_loudness": not bool(getattr(args, "no_loudnorm", False)),
             "bgm_volume_db": bgm_volume_db,
+            "embed_soft_subtitles": not bool(getattr(args, "no_soft_subtitles", False)),
         }
         if dialogue_protection is not None:
             export_payload["dialogue_protection_mode"] = dialogue_protection
@@ -208,6 +229,18 @@ def cmd_export(args: argparse.Namespace) -> int:
                 export_payload["bgm_asset_id"] = str(bgm_arg).strip()
             if bgm_offset_sec > 0.0:
                 export_payload["bgm_offset_sec"] = bgm_offset_sec
+            if bgm_dips_list:
+                export_payload["bgm_dips"] = bgm_dips_list
+        if ambience_arg:
+            amb_path = Path(ambience_arg)
+            if amb_path.is_file():
+                uploaded_amb = client.upload_audio_asset(args.project, amb_path, name=amb_path.stem)
+                amb_id = uploaded_amb["id"]
+            else:
+                amb_id = str(ambience_arg).strip()
+            export_payload["ambience_beds"] = [
+                {"asset_id": amb_id, "volume_db": ambience_volume_db}
+            ]
         exp = client.export_reel(args.project, export_payload)
         out_mp4 = Path(args.out) if args.out else (common._project_work_dir(args, args.project) / "exports" / f"{exp['id']}.mp4")
         client.download_studio_media(exp["video_url"], out_mp4, verify_video=True)
@@ -244,6 +277,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         "audio_post": exp.get("audio_post") or {},
         "effective_dialogue_protection_mode": exp.get("effective_dialogue_protection_mode"),
         "dialogue_post_summary": exp.get("dialogue_post_summary"),
+        "has_soft_subtitles": bool(exp.get("has_soft_subtitles")),
     }
 
     if args.srt or args.burn_subtitles or args.soft_subtitles:
@@ -343,6 +377,10 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ex.add_argument("--bgm", default=None, help="Local audio file (auto-uploaded as bgm_audio) or existing bgm_audio asset ID.")
     ex.add_argument("--bgm-volume-db", type=float, default=-16.0, help="Project BGM mix gain in dB (default: -16.0).")
     ex.add_argument("--bgm-offset-sec", type=float, default=0.0, help="Loop-safe BGM start offset in seconds (0..3600, requires --bgm).")
+    ex.add_argument("--bgm-dips-json", default=None, help="JSON file or inline array of BGM dip cues (max 16, requires --bgm).")
+    ex.add_argument("--ambience-asset", default=None, help="Local audio file (auto-uploaded as bgm_audio) or existing bgm_audio asset ID for continuous ambience bed.")
+    ex.add_argument("--ambience-volume-db", type=float, default=-24.0, help="Ambience bed mix gain in dB (default: -24.0).")
+    ex.add_argument("--no-soft-subtitles", action="store_true", help="Disable default server-side mov_text soft subtitle embedding.")
     ex.add_argument("--audio-fade-ms", type=int, default=60, help="Per-clip edge fade ms preserving 0ms A/V sync (default: 60).")
     ex.add_argument("--no-loudnorm", action="store_true", help="Disable EBU R128 loudness normalization (-20 LUFS / -1.5 dBTP).")
     ex.add_argument(

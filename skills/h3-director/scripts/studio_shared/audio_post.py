@@ -11,6 +11,7 @@ Single source of truth for:
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Sequence, TypedDict
 
@@ -975,6 +976,178 @@ def derive_dialogue_post_summary(
     }
 
 
+_ASS_OVERRIDE_TAG_RE = re.compile(r"\{\\[^}]*\}")
+_SRT_MIN_GAP_MS = 40
+_MAX_BGM_DIP_CUES = 16
+
+
+def _strip_ass_tags(text: str) -> str:
+    return _ASS_OVERRIDE_TAG_RE.sub("", str(text or "")).strip()
+
+
+def format_srt_timestamp_ms(ms: int) -> str:
+    """Format non-negative integer milliseconds as SRT timestamp HH:MM:SS,mmm."""
+    clamped = max(0, int(round(ms)))
+    hours, rem = divmod(clamped, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def build_srt_from_manifest(
+    clips_manifest: list[dict[str, Any]],
+    *,
+    fallback_dialogue_by_shot: dict[str, str] | None = None,
+) -> str:
+    """
+    Shared pure-Python SRT builder consuming export clips_manifest.
+    Skips dialogue_trimmed_out / no_audio_stream / speech_detected=False entries so
+    ghost cues never truncate prior L-cut dialogue tails. Clamps adjacent overlaps.
+    """
+    fb = fallback_dialogue_by_shot or {}
+    raw_cues: list[dict[str, Any]] = []
+    for entry in clips_manifest or []:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("dialogue_post_status") or "").strip()
+        if status in ("dialogue_trimmed_out", "no_audio_stream"):
+            continue
+        if entry.get("speech_detected") is False and not entry.get("l_cut_applied"):
+            continue
+        shot_id = str(entry.get("shot_id") or "")
+        text_raw = entry.get("dialogue_text")
+        if not text_raw:
+            text_raw = fb.get(shot_id, "")
+        text = _strip_ass_tags(text_raw).replace("\r\n", " ").replace("\n", " ").strip()
+        if not text:
+            continue
+
+        out_start = entry.get("output_start_ms")
+        out_end = entry.get("output_end_ms")
+        if out_start is None or out_end is None:
+            continue
+        out_start_ms = int(round(float(out_start)))
+        out_end_ms = int(round(float(out_end)))
+
+        r_start = entry.get("rendered_speech_start_ms")
+        r_end = entry.get("rendered_speech_end_ms")
+        s_start = entry.get("speech_start_ms")
+        s_end = entry.get("speech_end_ms")
+        if r_start is not None and r_end is not None:
+            cue_start_ms = int(round(float(r_start)))
+            cue_end_ms = int(round(float(r_end)))
+        elif s_start is not None and s_end is not None:
+            cue_start_ms = int(round(float(s_start)))
+            cue_end_ms = int(round(float(s_end)))
+        else:
+            cue_start_ms = out_start_ms
+            cue_end_ms = out_end_ms
+
+        cue_start_ms = max(0, cue_start_ms)
+        cue_end_ms = max(cue_start_ms, cue_end_ms)
+        if cue_end_ms <= cue_start_ms:
+            continue
+        raw_cues.append({"start_ms": cue_start_ms, "end_ms": cue_end_ms, "text": text})
+
+    raw_cues.sort(key=lambda c: (c["start_ms"], c["end_ms"]))
+    for i in range(len(raw_cues) - 1):
+        max_end = raw_cues[i + 1]["start_ms"] - _SRT_MIN_GAP_MS
+        if raw_cues[i]["end_ms"] > max_end:
+            raw_cues[i]["end_ms"] = max_end
+
+    blocks: list[str] = []
+    idx = 0
+    for c in raw_cues:
+        if c["end_ms"] <= c["start_ms"]:
+            continue
+        idx += 1
+        blocks.append(
+            f"{idx}\n{format_srt_timestamp_ms(c['start_ms'])} --> {format_srt_timestamp_ms(c['end_ms'])}\n{c['text']}"
+        )
+    return ("\n\n".join(blocks) + "\n") if blocks else ""
+
+
+def build_bgm_dip_volume_expr(
+    dips: list[dict[str, Any]],
+    base_volume_db: float = -16.0,
+) -> str:
+    """
+    Returns an FFmpeg volume expression (for eval=frame) composing base_volume_db
+    with up to 16 piecewise-linear dip/silence cues (min gain across overlapping cues).
+    """
+    base_db = float(base_volume_db)
+    if not math.isfinite(base_db):
+        raise ValueError("base_volume_db must be finite")
+    base_lin = 10.0 ** (base_db / 20.0)
+    if not dips:
+        return f"{base_lin:.6f}"
+    if len(dips) > _MAX_BGM_DIP_CUES:
+        raise ValueError(f"Too many bgm_dips cues (max {_MAX_BGM_DIP_CUES})")
+
+    factor_terms: list[str] = []
+    for raw in dips:
+        start_s = float(raw["start_sec"])
+        end_s = float(raw["end_sec"])
+        duck_db = float(raw.get("duck_db", -18.0))
+        fade_out = float(raw.get("fade_out_sec", 0.5))
+        fade_in = float(raw.get("fade_in_sec", 0.6))
+        for val, label in (
+            (start_s, "start_sec"),
+            (end_s, "end_sec"),
+            (duck_db, "duck_db"),
+            (fade_out, "fade_out_sec"),
+            (fade_in, "fade_in_sec"),
+        ):
+            if not math.isfinite(val):
+                raise ValueError(f"bgm_dips {label} must be finite")
+        if start_s < 0.0 or end_s <= start_s:
+            raise ValueError("bgm_dips requires 0 <= start_sec < end_sec")
+        if fade_out < 0.0 or fade_out > 10.0 or fade_in < 0.0 or fade_in > 10.0:
+            raise ValueError("bgm_dips fade durations must be within [0, 10] seconds")
+        if duck_db > 0.0 or duck_db < -60.0:
+            raise ValueError("bgm_dips duck_db must be within [-60, 0] dB")
+
+        dip_lin = 10.0 ** (duck_db / 20.0)
+        drop = 1.0 - dip_lin
+        t0 = max(0.0, start_s - fade_out)
+        t1 = start_s
+        t2 = end_s
+        t3 = end_s + fade_in
+        if drop <= 1e-6:
+            continue
+
+        # Build piecewise gain factor in [dip_lin, 1.0]
+        if t1 > t0 and t3 > t2:
+            env = (
+                f"if(lt(t,{t0:.3f}),1,"
+                f"if(lt(t,{t1:.3f}),1-{drop:.6f}*(t-{t0:.3f})/{(t1 - t0):.3f},"
+                f"if(lte(t,{t2:.3f}),{dip_lin:.6f},"
+                f"if(lt(t,{t3:.3f}),{dip_lin:.6f}+{drop:.6f}*(t-{t2:.3f})/{(t3 - t2):.3f},1))))"
+            )
+        elif t1 > t0:
+            env = (
+                f"if(lt(t,{t0:.3f}),1,"
+                f"if(lt(t,{t1:.3f}),1-{drop:.6f}*(t-{t0:.3f})/{(t1 - t0):.3f},"
+                f"if(lte(t,{t2:.3f}),{dip_lin:.6f},1)))"
+            )
+        elif t3 > t2:
+            env = (
+                f"if(lt(t,{t1:.3f}),1,"
+                f"if(lte(t,{t2:.3f}),{dip_lin:.6f},"
+                f"if(lt(t,{t3:.3f}),{dip_lin:.6f}+{drop:.6f}*(t-{t2:.3f})/{(t3 - t2):.3f},1)))"
+            )
+        else:
+            env = f"if(between(t,{t1:.3f},{t2:.3f}),{dip_lin:.6f},1)"
+        factor_terms.append(env)
+
+    if not factor_terms:
+        return f"{base_lin:.6f}"
+    combined = factor_terms[0]
+    for term in factor_terms[1:]:
+        combined = f"min({combined},{term})"
+    return f"{base_lin:.6f}*({combined})"
+
+
 __all__ = [
     "DialoguePostReason",
     "DialoguePostStatus",
@@ -996,10 +1169,13 @@ __all__ = [
     "TAIL_SAFETY_MARGIN_SEC",
     "VALID_DIALOGUE_PROTECTION_MODES",
     "ClipDialoguePostResult",
+    "build_bgm_dip_volume_expr",
+    "build_srt_from_manifest",
     "compute_frame_aligned_timings",
     "compute_locked_clip_frames",
     "compute_sentence_span",
     "derive_dialogue_post_summary",
+    "format_srt_timestamp_ms",
     "make_clip_instance_id",
     "merge_source_segments",
     "plan_reel_dialogue_post",

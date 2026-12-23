@@ -433,6 +433,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "camera_zh": s.get("camera_zh"),
                 "action_en": s.get("action_en"),
                 "asset_ids": list(s.get("asset_ids") or []),
+                "first_frame_asset_id": s.get("first_frame_asset_id"),
+                "last_frame_asset_id": s.get("last_frame_asset_id"),
                 "video_asset_ids": list(s.get("video_asset_ids") or []),
                 "audio_asset_id": s.get("audio_asset_id"),
             }
@@ -722,7 +724,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
 
     ap = sub.add_parser("audit-plan", parents=[parent], help="$0 Gate 0 static auditor for YAML/JSON blueprints or projects.")
     ap.add_argument("target")
-    ap.add_argument("--target-sec", type=float, default=60.0)
+    ap.add_argument(
+        "--target-sec",
+        type=float,
+        default=0.0,
+        help="Optional target total duration in seconds (0 disables duration mismatch warning).",
+    )
     ap.add_argument("--tolerance", type=float, default=4.0)
     ap.add_argument("--tier", choices=("draft", "final", "2k"), default="draft")
     ap.add_argument("--ratio", default=None)

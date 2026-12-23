@@ -19,6 +19,11 @@ from .asset_kinds import (
     REPLAN_PRESERVED_ASSET_KINDS,
     VALID_SHOT_MODES,
 )
+from .audio_post import (
+    build_bgm_dip_volume_expr,
+    build_srt_from_manifest,
+    format_srt_timestamp_ms,
+)
 from .framing_catalog import (
     clear_framing_catalog_cache,
     load_framing_catalog,
@@ -45,6 +50,7 @@ from .storyboard_audit import (
     compute_shots_digest,
     estimate_speech_seconds,
     extract_shot_size,
+    extract_story_quoted_dialogues,
 )
 
 
@@ -71,6 +77,8 @@ __all__ = [
     "REPLAN_PRESERVED_ASSET_KINDS",
     "VALID_SHOT_MODES",
     "audit_project_storyboard",
+    "build_bgm_dip_volume_expr",
+    "build_srt_from_manifest",
     "clear_all_caches",
     "clear_framing_catalog_cache",
     "clear_lexicon_cache",
@@ -80,6 +88,8 @@ __all__ = [
     "estimate_speech_seconds",
     "estimate_video_cost",
     "extract_shot_size",
+    "extract_story_quoted_dialogues",
+    "format_srt_timestamp_ms",
     "get_dialogue_rate_limits",
     "get_offline_config",
     "load_director_lexicon",

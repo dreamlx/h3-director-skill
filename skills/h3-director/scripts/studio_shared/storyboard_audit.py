@@ -66,6 +66,9 @@ def _extract_story_quoted_dialogues(raw_story: str) -> list[str]:
     return found
 
 
+extract_story_quoted_dialogues = _extract_story_quoted_dialogues
+
+
 def _is_dialogue_covered(norm_quote: str, shot_norms: list[str]) -> bool:
     if not norm_quote:
         return True

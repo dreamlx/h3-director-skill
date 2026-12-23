@@ -55,7 +55,7 @@ Pause at these 3 checkpoints unless the user explicitly authorizes autonomous en
 # 0. Diagnostics, Billing Baseline & Blueprint ($0)
 studio doctor --json
 studio billing --json                                                # record latest_created_at as T0
-studio audit-plan blueprint.yaml --offline --target-sec 60 --tolerance 4
+studio audit-plan blueprint.yaml --offline --target-sec 0                # default 0 disables 60s check; pass --target-sec 60 for 60s target
 studio import-plan new blueprint.yaml --style hk_cinema_noir --ratio 16:9
 
 # 1. Image-First Anchors & Local Inspection (--budget-usd is cumulative project cap: video + image)
@@ -83,7 +83,7 @@ studio trim PROJECT --shot 1 --start 0.5 --end 4.5                   # does NOT 
 studio lock-voice PROJECT --shot 2 --speaker "阿耀"                  # strict dialogue_speaker match
 
 # 4. Export (picture-locked L-cut dialogue protection) & Real Billing Reconciliation
-studio export PROJECT --dialogue-protection lock_picture_lcut --srt film.srt --soft-subtitles
+studio export PROJECT --dialogue-protection lock_picture_lcut --srt film.srt  # mov_text softsubs embedded by default (--no-soft-subtitles to disable)
 studio billing --since $T0 --json                                    # strictly after T0; type=2 USD (never share --raw output: includes username)
 ```
 
