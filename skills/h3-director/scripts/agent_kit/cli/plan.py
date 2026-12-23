@@ -21,6 +21,53 @@ from agent_kit.media_tools import check_ffmpeg_capabilities
 from . import common
 
 
+def _parse_since_ts(raw: str | None) -> float | None:
+    if raw is None or not str(raw).strip():
+        return None
+    val = str(raw).strip()
+    try:
+        return float(val)
+    except ValueError:
+        pass
+    from datetime import datetime, timezone
+
+    iso = val[:-1] + "+00:00" if val.endswith("Z") else val
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError as exc:
+        raise StudioClientError(
+            f"Invalid --since value {val!r}; pass Unix epoch seconds or ISO-8601 timestamp."
+        ) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def cmd_billing(args: argparse.Namespace) -> int:
+    since_ts = _parse_since_ts(getattr(args, "since", None))
+    gateway_url = str(getattr(args, "gateway_url", "") or "").strip() or "https://h3.ai4all.me"
+    with common.make_client(args) as client:
+        report = client.fetch_gateway_billing_logs(
+            gateway_url,
+            since_ts=since_ts,
+            only_consumption=not bool(getattr(args, "all_types", False)),
+            limit=int(getattr(args, "limit", 100)),
+            include_raw=bool(getattr(args, "raw", False)),
+            allow_insecure_http=bool(getattr(args, "allow_insecure_http", False)),
+        )
+    lines = [
+        f"Gateway billing ({report['gateway_url']}) | rows={report['row_count']} total=${report['total_usd']:.6f} ({report['total_quota']} quota)"
+    ]
+    for model_name, stats in sorted((report.get("by_model") or {}).items()):
+        lines.append(
+            f"  - {model_name}: {stats['count']} row(s), ${stats['usd']:.6f} ({stats['quota']} quota)"
+        )
+    if report.get("latest_created_at") is not None:
+        lines.append(f"  latest_created_at: {int(report['latest_created_at'])}")
+    common._emit(report, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     ff = check_ffmpeg_capabilities()
     has_key = bool(os.environ.get("STUDIO_API_KEY", "").strip())
@@ -741,3 +788,18 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ri.add_argument("--director-notes", default=None, help="Optional director notes override.")
     ri.add_argument("--apply", action="store_true", help="Persist director_brief, brief_source_digest, and intent_hints via PATCH /api/projects/{id}.")
     ri.add_argument("--expected-updated-at", type=float, default=None, help="Optional CAS guard when --apply is set.")
+
+    bl = sub.add_parser(
+        "billing",
+        parents=[parent],
+        help="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1).",
+    )
+    bl.add_argument(
+        "--gateway-url",
+        default=os.environ.get("H3_GATEWAY_URL", "https://h3.ai4all.me"),
+        help="H3 gateway base URL (default: $H3_GATEWAY_URL or https://h3.ai4all.me).",
+    )
+    bl.add_argument("--since", default=None, help="Filter rows strictly after Unix epoch seconds or ISO-8601 timestamp.")
+    bl.add_argument("--limit", type=int, default=100, help="Max detail rows returned (1..1000, default: 100).")
+    bl.add_argument("--all-types", action="store_true", help="Include non-consumption log types (default: type=2 only).")
+    bl.add_argument("--raw", action="store_true", help="Include full redacted raw row objects.")

@@ -13,7 +13,11 @@ from typing import Any
 from agent_kit.blueprint import TIER_MAP, estimate_shot_cost_usd
 from agent_kit.client import StudioClientError
 from agent_kit.ledger import LedgerError
-from studio_shared.asset_kinds import GENERAL_R2V_IMAGE_KINDS
+from studio_shared.asset_kinds import (
+    ASSET_KIND_VOICE_REF,
+    GENERAL_R2V_IMAGE_KINDS,
+    MEDIA_IMAGE_KINDS,
+)
 from studio_shared.pricing import estimate_image_operation_cost, resolve_keyframe_sizes
 
 from . import common
@@ -134,6 +138,34 @@ def cmd_patch_shot(args: argparse.Namespace) -> int:
                     if vid not in resolved_vids:
                         resolved_vids.append(vid)
                 patch["video_asset_ids"] = resolved_vids
+        for flag_name, field_name in (
+            ("first_frame", "first_frame_asset_id"),
+            ("last_frame", "last_frame_asset_id"),
+        ):
+            raw_frame = getattr(args, flag_name, None)
+            if raw_frame is not None:
+                tok = str(raw_frame).strip()
+                if not tok:
+                    patch[field_name] = None
+                else:
+                    found_f = common._find_asset(proj, tok)
+                    if found_f.get("kind") not in MEDIA_IMAGE_KINDS:
+                        raise StudioClientError(
+                            f"Asset {tok!r} has kind={found_f.get('kind')!r}; --{flag_name.replace('_', '-')} requires an image asset."
+                        )
+                    patch[field_name] = str(found_f["id"])
+        raw_audio = getattr(args, "audio_asset", None)
+        if raw_audio is not None:
+            tok = str(raw_audio).strip()
+            if not tok:
+                patch["audio_asset_id"] = None
+            else:
+                found_au = common._find_asset(proj, tok)
+                if found_au.get("kind") != ASSET_KIND_VOICE_REF:
+                    raise StudioClientError(
+                        f"Asset {tok!r} has kind={found_au.get('kind')!r}; --audio-asset requires a voice_ref asset."
+                    )
+                patch["audio_asset_id"] = str(found_au["id"])
         if not patch:
             raise StudioClientError("Provide at least one field flag, --framing, --clear-override, or --json-patch.")
         updated = client.update_shot(shot["id"], patch)
@@ -388,6 +420,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 requested_n=eff_n,
                 pricing=pricing,
                 state="submitting",
+                budget_usd=getattr(args, "budget_usd", None),
             )
             try:
                 resp = client.submit_asset_generate_job(a["id"], job_payload)
@@ -596,6 +629,7 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
             requested_n=int(args.n),
             pricing=pricing,
             state="submitting",
+            budget_usd=getattr(args, "budget_usd", None),
         )
         try:
             resp = client.compose_shot_keyframe(shot["id"], payload)
@@ -1022,6 +1056,21 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
         default=None,
         help="Comma-separated ref_video asset IDs or names (empty string clears).",
     )
+    ps.add_argument(
+        "--first-frame",
+        default=None,
+        help="Bind existing image asset ID or exact name as first_frame_asset_id (empty string clears).",
+    )
+    ps.add_argument(
+        "--last-frame",
+        default=None,
+        help="Bind existing image asset ID or exact name as last_frame_asset_id (empty string clears).",
+    )
+    ps.add_argument(
+        "--audio-asset",
+        default=None,
+        help="Bind voice_ref asset ID or exact name as audio_asset_id (empty string clears).",
+    )
     ps.add_argument("--framing", default=None, help="Apply a framing card ID from framing-catalog (updates camera_zh and Camera: line).")
     ps.add_argument("--clear-override", action="store_true", help="Clear prompt_override_en (required when applying --framing over an override).")
     ps.add_argument("--expected-updated-at", type=float, default=None, help="CAS optimistic concurrency guard matching shot.updated_at.")
@@ -1057,6 +1106,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ag.add_argument("--turnaround-json", default=None, help="JSON file for 16:9 4-view turnaround generation (requires --asset-id).")
     ag.add_argument("--n", type=int, choices=(1, 2, 4), default=None, help="Candidate count for async generate-jobs (1, 2, or 4; H3-Image only for n>1).")
     ag.add_argument("--purpose", choices=("portrait", "full_body", "turnaround_4view"), default=None, help="Casting purpose recipe for async generate-jobs.")
+    ag.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ag.add_argument("--wait", action="store_true", help="Poll submitted generate-jobs until terminal status or timeout.")
     ag.add_argument("--poll-sec", type=float, default=2.0)
     ag.add_argument("--timeout-sec", type=float, default=180.0)
@@ -1070,6 +1120,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ck.add_argument("--refs", default=None, help="Comma-separated 'asset_id_or_name:role' entries (roles: character|environment|prop|style).")
     ck.add_argument("--prompt", default=None, help="Optional static prompt override (English).")
     ck.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ck.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ck.add_argument("--switch-i2v", action="store_true", help="Auto-switch shot to i2v after keyframe succeeds (fails fast with 409 if audio/video bound).")
     ck.add_argument("--dry-run", action="store_true", help="Print sanitized request, target size, and cost estimate without calling paid API.")
     ck.add_argument("--wait", action="store_true", help="Poll until terminal status or timeout.")

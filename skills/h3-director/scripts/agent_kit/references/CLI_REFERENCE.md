@@ -1,0 +1,75 @@
+# ai4all-studio CLI Complete Reference
+
+> Global options (before subcommand): `--base-url URL` (default `$STUDIO_BASE_URL` or `http://127.0.0.1:8090`), `--work-dir DIR` (default `.studio-work`), `--allow-insecure-http`, `--json`.
+> Auth: environment variable `STUDIO_API_KEY` only (never pass plaintext keys as flags).
+
+---
+
+## 1. Diagnostics, Billing & Offline Catalogs
+
+- `studio doctor [--json]` — Check server reachability, auth (`GET /api/style-presets` strict 401 probe), and local FFmpeg/ffprobe filter capabilities (`subtitles`, `drawtext`, `hstack`, CJK font).
+- `studio billing [--gateway-url URL] [--since EPOCH|ISO8601] [--limit N] [--all-types] [--raw] [--json]` — Query real gateway consumption via `Authorization: Bearer $STUDIO_API_KEY` `GET /api/log/token` (`500,000 quota = $1`, defaults to `type=2` only; redacts secrets and omits `ip`/`username` unless `--raw`).
+- `studio lexicon QUERY [--category NAME] [--json]` — `$0` offline visual-grammar lookup.
+- `studio framing-catalog [--category NAME] [--online] [--json]` — `$0` 16-card no-text SVG camera framing catalog (offline YAML by default; `--online` queries server API).
+
+## 2. Blueprints, Planning & Status
+
+- `studio audit-plan TARGET [--offline] [--target-sec SEC] [--tolerance SEC] [--export-critic-context FILE] [--critic] [--json]` — `$0` schema/pacing audit; flags typos like `dialogue`/`speaker` -> `dialogue_text`/`dialogue_speaker`; `--export-critic-context` hands off context to local Agent; `--critic` invokes optional cloud 27B.
+- `studio import-plan PROJECT FILE [--style ID] [--ratio RATIO] [--raw-story TEXT] [--director-notes TEXT] [--replace-mode auto|new_project] [--expected-version N] [--target-sec SEC] [--tolerance SEC] [--skip-audit] [--json]` — Validate & import YAML/JSON blueprint (`PROJECT` = `new` or existing ID).
+- `studio plan [PROJECT] [--retry-pass2 JOB_ID] [--story TEXT | --story-file FILE] [--director-notes TEXT] [--shots N] [--mode fast|director] [--target-total-sec SEC] [--style ID] [--ratio RATIO] [--title TITLE] [--replace-mode auto|new_project|overwrite] [--expected-version N] [--wait] [--poll-sec S] [--timeout-sec S] [--json]` — Optional cloud 27B async storyboard draft (`plan new` cleans up empty shell project on failure/timeout).
+- `studio rewrite-intent PROJECT [--story TEXT | --story-file FILE] [--director-notes TEXT] [--apply] [--expected-updated-at TS] [--json]` — `$0` stateless 27B intent rewrite (`--apply` persists `director_brief` + `brief_source_digest`).
+- `studio status PROJECT [--budget] [--resume] [--unlock-shot SHOT] [--json]` — Show shots, active runs, reconciled ledger (`operations` + `image_operations`), and escalate `unknown_submit`.
+
+## 3. Resource CRUD (`project`, `asset`, `preset`)
+
+- `studio project list [--json]`
+- `studio project create [--title T] [--story S | --story-file F] [--director-notes N] [--style ID] [--ratio R] [--json]`
+- `studio project rewrite-context PROJECT [--json]` — `$0` bundled raw story, presets, and allowed ratios for local Agent rewriting.
+- `studio project update PROJECT [--title T] [--story S | --story-file F] [--director-notes N] [--director-brief TEXT|@FILE] [--brief-source-digest HEX] [--plan-source raw|brief] [--style ID] [--ratio R] [--expected-updated-at TS] [--json]`
+- `studio project duplicate PROJECT [--json]`
+- `studio project delete PROJECT --yes [--json]`
+
+- `studio asset list PROJECT [--kind KIND] [--json]`
+- `studio asset upload-image PROJECT IMAGE_PATH [--kind user_ref|character|environment] [--name N] [--role-note R] [--json]`
+- `studio asset replace-image PROJECT ASSET IMAGE_PATH [--json]`
+- `studio asset patch PROJECT ASSET [--name N] [--role-note R] [--prompt P] [--model M] [--json]`
+- `studio asset delete PROJECT ASSET [--unbind-shots] [--json]`
+
+- `studio preset list [--custom-only] [--json]`
+- `studio preset create --name N --image-style S [--env-style E] [--video-style V] [--ratio R] [--json]`
+- `studio preset update PRESET_ID [--name N] [--image-style S] [--env-style E] [--video-style V] [--ratio R] [--expected-revision N] [--json]`
+- `studio preset delete PRESET_ID --yes [--json]`
+
+## 4. Image-First Assets, Inspection, Vision & Cropping
+
+- `studio assets-gen PROJECT [--asset-id A] [--model M] [--prompt P] [--seed S] [--turnaround-json FILE] [--n 1|2|4] [--purpose portrait|full_body|turnaround_4view] [--budget-usd USD] [--wait] [--poll-sec S] [--timeout-sec S] [--all] [--dry-run] [--json]` — Async `generate-jobs` for `character`/`environment` anchors (preserves existing primary when `n>1`).
+- `studio asset image-runs PROJECT ASSET [--limit N] [--offset N] [--json]` — Paginated candidate `image_runs`.
+- `studio asset select-run PROJECT ASSET --run IMAGE_RUN_ID [--source user_selected|agent_selected] [--json]` — CAS switch active image to succeeded candidate.
+- `studio asset inspect PROJECT ASSET [--all-runs] [--limit N] [--thumb] [--out DIR] [--no-sheet] [--json]` — `$0` authenticated download of primary or all succeeded candidate runs locally (with stdlib image dimensions and optional FFmpeg contact sheet).
+- `studio asset edit PROJECT ASSET --prompt P [--refs A1,A2] [--format standard|turnaround_4view] [--n 1|2] [--ratio R] [--no-self] [--budget-usd USD] [--dry-run] [--wait] [--poll-sec S] [--timeout-sec S] [--json]` — Async `/v1/images/edits`.
+- `studio asset inspect-vision PROJECT ASSET [--engine default|fast] [--export-context [FILE|-]] [--wait] [--poll-sec S] [--timeout-sec S] [--json]` — Server-side vision card inspection, or `$0` `--export-context` metadata export.
+- `studio asset confirm-vision PROJECT ASSET --card CARD_ID [--apply-role-note] [--summary-override TEXT] [--json]` — CAS-bound confirmation of current `vision_card`.
+- `studio asset crop PROJECT ASSET --mode ratio_center|normalized_box [--ratio R] [--box x,y,w,h] [--replace] [--name N] [--replace-in-shot SHOT] [--json]` — `$0` server-side FFmpeg crop (`new_user_ref` by default, or `--replace` in place).
+
+## 5. Shots, Keyframes, Video Generation & Selection
+
+- `studio patch-shot PROJECT --shot SHOT [--title T] [--beat B] [--duration N] [--camera C] [--start S] [--action A] [--end E] [--handoff H] [--speaker SPK] [--dialogue DLG] [--audio AU] [--music M] [--mode r2v|i2v|t2v] [--assets A1,A2] [--video-asset-ids V1,V2|""] [--first-frame IMG|""] [--last-frame IMG|""] [--audio-asset VOICE|""] [--framing CARD_ID] [--clear-override] [--expected-updated-at TS] [--json-patch FILE] [--json]` — `$0` surgical field edit (depth unchanged).
+- `studio compile-preview PROJECT (--shot SHOT | --asset ASSET) [--model M] [--resolution R] [--duration N] [--mode r2v|i2v|t2v] [--turnaround-json FILE] [--json]` — `$0` preflight preview (`--shot` includes `routing_advice`).
+- `studio revise-shot PROJECT --shot SHOT --instruction TEXT [--dry-run] [--clear-override] [--json]` — Optional cloud 27B single-shot rewrite.
+- `studio compose-keyframe PROJECT --shot SHOT [--slot first_frame|last_frame] [--refs A:role,...] [--prompt P] [--n 1|2] [--budget-usd USD] [--switch-i2v] [--dry-run] [--wait] [--poll-sec S] [--timeout-sec S] [--json]` — Compose dedicated shot keyframe via async `image_jobs`.
+- `studio image-job (status|wait) JOB_ID [--timeout S] [--poll-sec S] [--json]` — Poll async image job (timeout stops cleanly; never resubmits).
+- `studio upload-video PROJECT VIDEO_PATH [--name N] [--role-note R] [--bind-shots 1,2] [--json]` — Upload & normalize `2–15s` `ref_video` (`<=25MB` raw -> `<=15MB` H.264 MP4).
+- `studio shot-gen PROJECT --shot SHOT [--tier draft|final|2k] [--duration N] [--mode r2v|i2v|t2v] [--max-depth N] [--budget-usd USD] [--force-skip-draft] [--force-reroll] [--expected-updated-at TS] [--wait] [--poll-sec S] [--timeout-sec S] [--dry-run] [--json]` — Video generation with local SQLite ledger, draft/upgrade depth buckets, and `unknown_submit` guard.
+- `studio select-run PROJECT --shot SHOT --run RUN_ID [--json]`
+- `studio continue-frame PROJECT --shot SHOT [--json]` — Switch shot to `i2v` using previous included shot's trimmed tail frame.
+- `studio set-included PROJECT --shot SHOT --value true|false [--json]` / `studio skip PROJECT --shot SHOT [--json]` / `studio include PROJECT --shot SHOT [--json]`
+
+## 6. QA, Trimming, Audio Post & Export
+
+- `studio inspect-shot PROJECT --shot SHOT [--json]` — 5-panel contact sheet (`raw_head/cut_head/cut_mid/cut_tail/raw_tail`).
+- `studio qa-shot [PROJECT --shot SHOT | --video FILE --anchor IMG] [--stage1-only] [--write-tags] [--json]` — 2-stage video QA (`--write-tags` persists `failure_tags` in project mode).
+- `studio inspect-reel PROJECT [--json]` — Generate seam contact sheets across included shots.
+- `studio trim PROJECT --shot SHOT [--start SEC] [--end SEC] [--json]` — Absolute seconds; does not increment retry depth.
+- `studio lock-voice PROJECT --shot SHOT [--max-sec S] [--start-sec S] [--apply-all-r2v] [--to-shots 2,8] [--speaker NAME] [--json]` — Extract MP3 voice ref; `--speaker` matches `dialogue_speaker` strictly (fallback to `name:`/`name：` prefix only when empty; never binds by `asset_ids`).
+- `studio export PROJECT [--draft] [--out FILE] [--srt FILE] [--soft-subtitles] [--burn-subtitles] [--font FILE] [--bgm FILE|ASSET_ID] [--bgm-volume-db DB] [--bgm-offset-sec S] [--audio-fade-ms MS] [--no-loudnorm] [--dialogue-protection off|extend_picture|lock_picture_lcut] [--protect-dialogue] [--json]` — Export MP4 + optional SRT/subtitles (`lock_picture_lcut` keeps picture locked and preserves full dialogue across cuts).
+- `studio mix-audio --video MP4 --clips-manifest JSON --speech JSON [--audio-cue YAML|JSON] [--shot-sources JSON|YAML] [--workdir DIR] [--output MP4] [--overwrite] [--allow-bgm-overlay] [--dry-run] [--json]` — `$0` local declarative audio mixer (strict `--workdir` containment, zero video re-encoding, subtitle packet parity).

@@ -46,6 +46,7 @@ from agent_kit.cli.media_qa import (  # noqa: F401
 )
 from agent_kit.cli.plan import (  # noqa: F401
     cmd_audit_plan,
+    cmd_billing,
     cmd_doctor,
     cmd_framing_catalog,
     cmd_import_plan,
@@ -100,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     handlers = {
         "doctor": cmd_doctor,
+        "billing": cmd_billing,
         "audit-plan": cmd_audit_plan,
         "lexicon": cmd_lexicon,
         "framing-catalog": cmd_framing_catalog,

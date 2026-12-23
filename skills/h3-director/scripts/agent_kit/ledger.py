@@ -514,8 +514,9 @@ class StudioLedger:
         job_id: str | None = None,
         state: str = "queued",
         error_message: str | None = None,
+        budget_usd: float | None = None,
     ) -> dict[str, Any]:
-        """Record an image/vision operation estimate in image_operations (isolated from video operations)."""
+        """Record an image/vision operation estimate in image_operations (with optional unified video+image budget cap)."""
         p = pricing or {}
         est_status = str(p.get("estimate_status") or "unverified")
         raw_cost = p.get("estimated_cost_usd")
@@ -528,11 +529,39 @@ class StudioLedger:
             is_unverified = 1
             est_status = "unverified"
         reserve_micro = usd_to_micro(max(0.0, est_cost))
+        budget_micro = usd_to_micro(budget_usd) if budget_usd is not None else None
         op_id = f"imgop_{uuid.uuid4().hex[:12]}"
         now = time.time()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            if budget_micro is not None:
+                c_placeholders = ",".join("?" for _ in LEDGER_COMMITTED_STATES)
+                vid_row = conn.execute(
+                    f"""
+                    SELECT COALESCE(SUM(reserved_micro_usd), 0) AS total_micro
+                    FROM operations
+                    WHERE project_id = ? AND state IN ({c_placeholders})
+                    """,
+                    (project_id, *LEDGER_COMMITTED_STATES),
+                ).fetchone()
+                img_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(reserved_micro_usd), 0) AS img_micro
+                    FROM image_operations
+                    WHERE project_id = ? AND state NOT IN ('failed', 'cancelled') AND idempotency_key != ?
+                    """,
+                    (project_id, idempotency_key),
+                ).fetchone()
+                spent_micro = int((vid_row["total_micro"] if vid_row else 0) or 0) + int(
+                    (img_row["img_micro"] if img_row else 0) or 0
+                )
+                if spent_micro + reserve_micro > budget_micro:
+                    conn.execute("ROLLBACK")
+                    raise LedgerError(
+                        f"Local CLI total budget exceeded (video+image): spent ${micro_to_usd(spent_micro):.4f} + "
+                        f"est ${micro_to_usd(reserve_micro):.4f} > limit ${micro_to_usd(budget_micro):.4f}."
+                    )
             conn.execute(
                 """
                 INSERT INTO image_operations (

@@ -766,3 +766,124 @@ class StudioClient:
             timeout=60.0,
             mark_submit_uncertain=True,
         )
+
+    def fetch_gateway_billing_logs(
+        self,
+        gateway_url: str,
+        *,
+        since_ts: float | None = None,
+        only_consumption: bool = True,
+        limit: int = 100,
+        include_raw: bool = False,
+        allow_insecure_http: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch real gateway billing logs via Authorization: Bearer (500,000 quota = $1)."""
+        if not self._api_key:
+            raise StudioClientError(
+                "STUDIO_API_KEY environment variable is required for billing queries."
+            )
+        cleaned = (gateway_url or "").strip().rstrip("/")
+        parsed = urlsplit(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise StudioClientError(f"Invalid gateway URL: {cleaned!r}")
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "http" and host not in _LOCAL_HOSTS and not allow_insecure_http:
+            raise StudioClientError(
+                f"Refusing plain HTTP for non-localhost gateway URL ({cleaned}). Use https:// or pass --allow-insecure-http."
+            )
+        url = f"{cleaned}/api/log/token"
+        try:
+            resp = self._client.get(
+                url,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                timeout=30.0,
+            )
+        except httpx.HTTPError as exc:
+            raise StudioClientError(
+                redact_secret(f"Gateway billing request failed: {exc}", self._api_key)
+            ) from exc
+
+        if resp.status_code >= 300:
+            detail_text, code, ctx = _parse_error_envelope(resp, self._api_key)
+            raise StudioClientError(
+                f"GET /api/log/token failed (HTTP {resp.status_code}): {detail_text}",
+                status_code=resp.status_code,
+                code=code,
+                context=ctx,
+            )
+
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise StudioClientError("Invalid JSON response from gateway /api/log/token.") from exc
+
+        raw_rows: Any = []
+        if isinstance(payload, list):
+            raw_rows = payload
+        elif isinstance(payload, dict):
+            inner = payload.get("data")
+            if isinstance(inner, list):
+                raw_rows = inner
+            elif isinstance(inner, dict) and isinstance(inner.get("items"), list):
+                raw_rows = inner["items"]
+            elif isinstance(payload.get("items"), list):
+                raw_rows = payload["items"]
+
+        filtered: list[dict[str, Any]] = []
+        total_quota = 0
+        latest_ts: float | None = None
+        by_model: dict[str, dict[str, Any]] = {}
+        eff_limit = max(1, min(1000, int(limit)))
+
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            row_type = row.get("type")
+            if only_consumption and row_type != 2:
+                continue
+            raw_ts = row.get("created_at")
+            ts_val: float | None = None
+            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+                ts_val = float(raw_ts)
+            if since_ts is not None and (ts_val is None or ts_val <= since_ts):
+                continue
+            quota = int(row.get("quota") or 0)
+            usd = round(quota / 500_000.0, 6)
+            model_name = str(row.get("model_name") or "unknown")
+            total_quota += quota
+            if ts_val is not None and (latest_ts is None or ts_val > latest_ts):
+                latest_ts = ts_val
+            bucket = by_model.setdefault(model_name, {"count": 0, "quota": 0, "usd": 0.0})
+            bucket["count"] += 1
+            bucket["quota"] += quota
+            bucket["usd"] = round(bucket["quota"] / 500_000.0, 6)
+
+            if len(filtered) < eff_limit:
+                item: dict[str, Any] = {
+                    "created_at": raw_ts,
+                    "type": row_type,
+                    "model_name": model_name,
+                    "quota": quota,
+                    "usd": usd,
+                    "content": redact_secret(str(row.get("content") or ""), self._api_key),
+                    "request_id": row.get("request_id"),
+                }
+                if include_raw:
+                    item["raw"] = {
+                        k: redact_secret(v, self._api_key) if isinstance(v, str) else v
+                        for k, v in row.items()
+                    }
+                filtered.append(item)
+
+        return {
+            "gateway_url": cleaned,
+            "only_consumption": bool(only_consumption),
+            "since_ts": since_ts,
+            "row_count": sum(b["count"] for b in by_model.values()),
+            "returned_count": len(filtered),
+            "total_quota": total_quota,
+            "total_usd": round(total_quota / 500_000.0, 6),
+            "latest_created_at": latest_ts,
+            "by_model": by_model,
+            "items": filtered,
+        }

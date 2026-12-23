@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_kit.client import StudioClientError
+from agent_kit.media_tools import build_image_contact_sheet, read_image_dimensions
 from studio_shared.pricing import estimate_image_operation_cost
 
 from . import common
@@ -378,6 +379,7 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 requested_n=int(args.n),
                 pricing=pricing,
                 state="submitting",
+                budget_usd=getattr(args, "budget_usd", None),
             )
             try:
                 resp = client.submit_asset_edit_image(target["id"], payload)
@@ -622,6 +624,105 @@ def cmd_asset(args: argparse.Namespace) -> int:
             )
             return 0
 
+        if action == "inspect":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            out_dir = (
+                Path(args.out)
+                if args.out
+                else common._project_work_dir(args, proj["id"]) / "assets" / str(target["id"])
+            )
+            out_dir.mkdir(parents=True, exist_ok=True)
+            use_thumb = bool(getattr(args, "thumb", False))
+            all_runs = bool(getattr(args, "all_runs", False))
+            cur_run_id = target.get("current_image_run_id")
+
+            entries: list[dict[str, Any]] = []
+            if all_runs:
+                page = client.list_asset_image_runs(
+                    str(target["id"]), limit=max(1, min(20, int(args.limit))), offset=0
+                )
+                for r in page.get("items") or []:
+                    if r.get("status") != "succeeded" or not r.get("image_url"):
+                        continue
+                    rid = str(r.get("id") or "")
+                    raw_url = str(r.get("image_url") or "")
+                    dl_url = f"{raw_url}{'&' if '?' in raw_url else '?'}thumb=360" if (use_thumb and raw_url.startswith("/api/media/")) else raw_url
+                    ext = ".jpg" if use_thumb else (Path(str(r.get("media_path") or "")).suffix or ".png")
+                    dest = out_dir / f"{rid or 'run'}{ext}"
+                    client.download_studio_media(dl_url, dest, verify_video=False)
+                    w, h = read_image_dimensions(dest)
+                    entries.append(
+                        {
+                            "image_run_id": rid or None,
+                            "is_current": bool(cur_run_id and rid == cur_run_id),
+                            "media_path": r.get("media_path"),
+                            "local_path": str(dest),
+                            "width": w,
+                            "height": h,
+                            "bytes": dest.stat().st_size,
+                        }
+                    )
+
+            if not entries:
+                raw_url = str(target.get("image_url") or "")
+                if not raw_url:
+                    raise StudioClientError(
+                        f"Asset {target['id']} ({target.get('name')}) has no generated or uploaded image yet."
+                    )
+                dl_url = f"{raw_url}{'&' if '?' in raw_url else '?'}thumb=360" if (use_thumb and raw_url.startswith("/api/media/")) else raw_url
+                ext = ".jpg" if use_thumb else (Path(str(target.get("media_path") or "")).suffix or ".png")
+                dest = out_dir / f"{cur_run_id or 'primary'}{ext}"
+                client.download_studio_media(dl_url, dest, verify_video=False)
+                w, h = read_image_dimensions(dest)
+                entries.append(
+                    {
+                        "image_run_id": cur_run_id,
+                        "is_current": True,
+                        "media_path": target.get("media_path"),
+                        "local_path": str(dest),
+                        "width": w,
+                        "height": h,
+                        "bytes": dest.stat().st_size,
+                    }
+                )
+
+            sheet_path_str: str | None = None
+            if len(entries) >= 2 and not bool(getattr(args, "no_sheet", False)):
+                labeled = [
+                    (
+                        f"{'* ' if e['is_current'] else ''}{e['image_run_id'] or 'primary'}",
+                        Path(e["local_path"]),
+                    )
+                    for e in entries
+                ]
+                sheet_out = build_image_contact_sheet(labeled, out_dir / "candidates_sheet.jpg")
+                if sheet_out is not None:
+                    sheet_path_str = str(sheet_out)
+
+            res = {
+                "ok": True,
+                "cost_usd": 0.0,
+                "project_id": proj["id"],
+                "asset_id": target["id"],
+                "asset_name": target.get("name"),
+                "current_image_run_id": cur_run_id,
+                "files": entries,
+                "contact_sheet_path": sheet_path_str,
+                "ffmpeg_sheet_built": sheet_path_str is not None,
+            }
+            lines = [
+                f"Inspected asset {target.get('name')} ({target['id']}) | {len(entries)} file(s) ($0):"
+            ]
+            for e in entries:
+                cur_tag = " [CURRENT]" if e["is_current"] else ""
+                dims = f"{e['width']}x{e['height']}" if e["width"] and e["height"] else "unknown"
+                lines.append(f"  - {e['image_run_id'] or 'primary'}{cur_tag}: {e['local_path']} ({dims}, {e['bytes']}B)")
+            if sheet_path_str:
+                lines.append(f"  Sheet: {sheet_path_str}")
+            common._emit(res, as_json=args.json, text="\n".join(lines))
+            return 0
+
         if action == "crop":
             proj = client.get_project(args.project)
             target = common._find_asset(proj, args.asset)
@@ -848,10 +949,20 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed.add_argument("--n", type=int, choices=(1, 2), default=1)
     ast_ed.add_argument("--ratio", default=None, help="Target ratio override (defaults to project ratio).")
     ast_ed.add_argument("--no-self", action="store_true", help="Do not prepend the target asset itself as primary image.")
+    ast_ed.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ast_ed.add_argument("--dry-run", action="store_true", help="Print sanitized request and cost estimate without calling paid API.")
     ast_ed.add_argument("--wait", action="store_true", help="Poll image job until terminal status or timeout.")
     ast_ed.add_argument("--poll-sec", type=float, default=2.0)
     ast_ed.add_argument("--timeout-sec", type=float, default=180.0)
+
+    ast_ins = ast_sub.add_parser("inspect", parents=[parent], help="$0 download primary or candidate images locally (optional FFmpeg contact sheet).")
+    ast_ins.add_argument("project")
+    ast_ins.add_argument("asset", help="Asset ID or exact name.")
+    ast_ins.add_argument("--all-runs", action="store_true", help="Download succeeded candidate image_runs and optionally build a contact sheet.")
+    ast_ins.add_argument("--limit", type=int, default=8, help="Max candidate runs to download when --all-runs is set (default: 8).")
+    ast_ins.add_argument("--thumb", action="store_true", help="Download cached 360px JPEG thumbnails instead of full-size images.")
+    ast_ins.add_argument("--out", default=None, help="Optional output directory.")
+    ast_ins.add_argument("--no-sheet", action="store_true", help="Skip optional FFmpeg contact sheet generation.")
 
     ast_iv = ast_sub.add_parser("inspect-vision", parents=[parent], help="Run vision card inspection or $0 --export-context for local Agent reading.")
     ast_iv.add_argument("project")

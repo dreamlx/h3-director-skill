@@ -777,3 +777,161 @@ def burn_subtitles(
         "font": str(resolved_font),
         "media": out_meta,
     }
+
+
+def read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
+    """Read (width, height) from PNG, JPEG, or WebP headers using stdlib only."""
+    import struct
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None, None
+    n = len(data)
+    if n < 16:
+        return None, None
+
+    # PNG IHDR
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and n >= 24 and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return int(w), int(h)
+
+    # JPEG SOF markers
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if i + 7 <= n:
+                    h, w = struct.unpack(">HH", data[i + 3 : i + 7])
+                    return int(w), int(h)
+                break
+            i += seg_len
+        return None, None
+
+    # WebP RIFF container (VP8 / VP8L / VP8X)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and n >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X" and n >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return w, h
+        if chunk == b"VP8L" and n >= 25 and data[20] == 0x2F:
+            b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return w, h
+        if chunk == b"VP8 " and n >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", data[26:30])
+            return int(w & 0x3FFF), int(h & 0x3FFF)
+
+    return None, None
+
+
+def _escape_drawtext(text: str) -> str:
+    safe = _CTRL_RE.sub("", str(text or ""))
+    for ch in ("\\", ":", "'", "%"):
+        safe = safe.replace(ch, f"\\{ch}")
+    return safe[:64]
+
+
+def build_image_contact_sheet(
+    labeled_images: list[tuple[str, Path]],
+    out_path: Path,
+    *,
+    thumb_width: int = 360,
+) -> Path | None:
+    """Build a best-effort labeled JPEG grid from >=2 images using FFmpeg (returns None if unavailable)."""
+    valid = [(lbl, p) for lbl, p in labeled_images if p.is_file()]
+    if len(valid) < 2:
+        return None
+    resolved = resolve_ffmpeg_binaries()
+    ffmpeg_bin = resolved.get("ffmpeg_path")
+    if not ffmpeg_bin:
+        return None
+    filters = resolved.get("filters") or {}
+    has_drawtext = bool(filters.get("drawtext"))
+    font_path = find_cjk_font() if has_drawtext else None
+    w = max(160, min(640, int(thumb_width)))
+    cols = min(4, len(valid))
+    rows = (len(valid) + cols - 1) // cols
+
+    inputs: list[str] = []
+    chains: list[str] = []
+    cell_labels: list[str] = []
+    cell_h = int(round(w * 4 / 3))
+    for idx, (label, img_p) in enumerate(valid):
+        inputs.extend(["-i", str(img_p)])
+        parts = [
+            f"scale={w}:{cell_h}:force_original_aspect_ratio=decrease",
+            f"pad={w}:{cell_h}:(ow-iw)/2:(oh-ih)/2:color=0x16161a",
+            "setsar=1",
+        ]
+        if has_drawtext:
+            font_opt = f":fontfile='{_escape_drawtext(str(font_path))}'" if font_path else ""
+            parts.append(
+                f"drawtext=text='{_escape_drawtext(label)}'{font_opt}:fontsize=14:fontcolor=white"
+                ":box=1:boxcolor=black@0.65:boxborderw=5:x=8:y=8"
+            )
+        out_lbl = f"c{idx}"
+        chains.append(f"[{idx}:v]{','.join(parts)}[{out_lbl}]")
+        cell_labels.append(f"[{out_lbl}]")
+
+    if rows == 1:
+        chains.append(f"{''.join(cell_labels)}hstack=inputs={len(valid)}[outv]")
+    else:
+        row_tags: list[str] = []
+        for r in range(rows):
+            chunk = cell_labels[r * cols : (r + 1) * cols]
+            while len(chunk) < cols:
+                pad_tag = f"[pad_{r}_{len(chunk)}]"
+                chains.append(f"color=c=0x16161a:s={w}x{cell_h}:d=1{pad_tag}")
+                chunk.append(pad_tag)
+            rtag = f"[r{r}]"
+            chains.append(f"{''.join(chunk)}hstack=inputs={cols}{rtag}")
+            row_tags.append(rtag)
+        chains.append(f"{''.join(row_tags)}vstack=inputs={rows}[outv]")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_path.with_suffix(".tmp.jpg")
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-v",
+        "error",
+        *inputs,
+        "-filter_complex",
+        ";".join(chains),
+        "-map",
+        "[outv]",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "4",
+        str(tmp_out),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+            tmp_out.unlink(missing_ok=True)
+            return None
+        os.replace(tmp_out, out_path)
+        return out_path
+    except Exception:
+        tmp_out.unlink(missing_ok=True)
+        return None
