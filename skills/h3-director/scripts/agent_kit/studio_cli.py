@@ -52,6 +52,7 @@ from agent_kit.cli.plan import (  # noqa: F401
     cmd_import_plan,
     cmd_lexicon,
     cmd_plan,
+    cmd_quota,
     cmd_rewrite_intent,
     cmd_status,
 )
@@ -101,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     handlers = {
         "doctor": cmd_doctor,
+        "quota": cmd_quota,
         "billing": cmd_billing,
         "audit-plan": cmd_audit_plan,
         "lexicon": cmd_lexicon,

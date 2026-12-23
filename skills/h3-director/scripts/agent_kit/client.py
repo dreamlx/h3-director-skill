@@ -666,14 +666,67 @@ class StudioClient:
     def get_framing_catalog(self) -> dict[str, Any]:
         return self._request_json("GET", "/api/framing-catalog", require_auth=False)
 
-    def export_reel(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def get_tenant_quota(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/tenant/quota", require_auth=True)
+
+    def start_export_job(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request_json(
             "POST",
-            f"/api/projects/{project_id}/export",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/export-jobs",
             json_body=payload,
             require_auth=True,
-            timeout=300.0,
         )
+
+    def get_export_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/export-jobs/{self._seg(job_id, 'job_id')}",
+            require_auth=True,
+        )
+
+    def export_reel(
+        self,
+        project_id: str,
+        payload: dict[str, Any],
+        *,
+        sync: bool = False,
+        poll_sec: float = 1.0,
+        timeout_sec: float = 360.0,
+    ) -> dict[str, Any]:
+        if sync:
+            return self._request_json(
+                "POST",
+                f"/api/projects/{project_id}/export",
+                json_body=payload,
+                require_auth=True,
+                timeout=300.0,
+            )
+        try:
+            started = self.start_export_job(project_id, payload)
+        except StudioClientError as exc:
+            # Backward-compatibility fallback for older servers without /export-jobs.
+            if exc.status_code == 404:
+                return self._request_json(
+                    "POST",
+                    f"/api/projects/{project_id}/export",
+                    json_body=payload,
+                    require_auth=True,
+                    timeout=300.0,
+                )
+            raise
+        job_id = str(started.get("job_id") or "")
+        if not job_id:
+            raise StudioClientError("Export job did not return a job_id.")
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            job = self.get_export_job(job_id)
+            status = job.get("status")
+            if status == "succeeded" and isinstance(job.get("result"), dict):
+                return job["result"]
+            if status == "failed":
+                raise StudioClientError(str(job.get("error_message") or "Export job failed."))
+            time.sleep(poll_sec)
+        raise StudioClientError(f"Export job {job_id} timed out after {timeout_sec}s.")
 
     # --- v0.6.0 Image-First & Intent Rewrite API methods ---
 

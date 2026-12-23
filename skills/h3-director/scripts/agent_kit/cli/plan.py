@@ -71,6 +71,8 @@ def cmd_billing(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     ff = check_ffmpeg_capabilities()
     has_key = bool(os.environ.get("STUDIO_API_KEY", "").strip())
+    require_auth = bool(getattr(args, "require_auth", False))
+    auth_failed = False
     result: dict[str, Any] = {
         "base_url": args.base_url,
         "has_studio_api_key": has_key,
@@ -101,17 +103,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if health.get("has_server_h3_key"):
             result["warnings"].append("Server has_server_h3_key=true (production redline expects false / BYOK).")
         if has_key:
-            projects = client.list_projects()
-            presets = client.list_style_presets()
-            custom_count = sum(1 for p in presets if p.get("is_custom"))
-            result["auth_check"] = {
-                "studio_tenant_ok": True,
-                "project_count": len(projects),
-                "custom_style_count": custom_count,
-                "note": "Tenant access verified; upstream H3 billing key validity is only verified during generation.",
-            }
+            try:
+                projects = client.list_projects()
+                presets = client.list_style_presets()
+                custom_count = sum(1 for p in presets if p.get("is_custom"))
+                result["auth_check"] = {
+                    "studio_tenant_ok": True,
+                    "project_count": len(projects),
+                    "custom_style_count": custom_count,
+                    "note": "Tenant access verified; upstream H3 billing key validity is only verified during generation.",
+                }
+            except Exception as exc:
+                auth_failed = True
+                result["auth_check"] = {
+                    "studio_tenant_ok": False,
+                    "error": str(exc),
+                }
+                result["warnings"].append(f"Tenant auth check failed: {exc}")
         else:
             result["auth_check"] = {"studio_tenant_ok": False, "note": "Set STUDIO_API_KEY to verify tenant access."}
+            if require_auth:
+                auth_failed = True
+                result["warnings"].append("STUDIO_API_KEY is missing (--require-auth).")
 
     lines = [
         f"Studio: {args.base_url} (ok={bool(result['server'])})",
@@ -121,7 +134,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for w in result["warnings"]:
         lines.append(f"WARN: {w}")
     common._emit(result, as_json=args.json, text="\n".join(lines))
-    return 0
+    return 1 if auth_failed else 0
 
 
 def cmd_audit_plan(args: argparse.Namespace) -> int:
@@ -719,8 +732,33 @@ def cmd_rewrite_intent(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_quota(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        q = client.get_tenant_quota()
+    used_mb = float(q.get("used_bytes") or 0) / (1024 * 1024)
+    max_mb = float(q.get("max_storage_bytes") or 0) / (1024 * 1024)
+    pct = min(100.0, float(q.get("usage_ratio") or 0.0) * 100.0)
+    inflight = q.get("inflight") or {}
+    limits = q.get("limits") or {}
+    text = (
+        f"Storage: {used_mb:.1f} / {max_mb:.1f} MiB ({pct:.1f}%) | "
+        f"Projects: {q.get('project_count', 0)}/{q.get('max_projects', 0)} | "
+        f"Inflight: exports={inflight.get('exports', 0)}/{limits.get('max_inflight_exports', 0)} "
+        f"images={inflight.get('image_jobs', 0)}/{limits.get('max_inflight_image_jobs', 0)} "
+        f"videos={inflight.get('video_runs', 0)}/{limits.get('max_inflight_video_runs', 0)}"
+    )
+    common._emit(q, as_json=args.json, text=text)
+    return 0
+
+
 def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
-    sub.add_parser("doctor", parents=[parent], help="Check Studio connectivity, FFmpeg capabilities, and auth.")
+    p_doc = sub.add_parser("doctor", parents=[parent], help="Check Studio connectivity, FFmpeg capabilities, and auth.")
+    p_doc.add_argument("--require-auth", action="store_true", help="Exit 1 if STUDIO_API_KEY is missing or auth fails.")
+    sub.add_parser(
+        "quota",
+        parents=[parent],
+        help="$0 inspect tenant storage usage, backend project cap, and inflight concurrency.",
+    )
 
     ap = sub.add_parser("audit-plan", parents=[parent], help="$0 Gate 0 static auditor for YAML/JSON blueprints or projects.")
     ap.add_argument("target")

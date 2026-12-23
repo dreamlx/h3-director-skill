@@ -7,7 +7,8 @@
 
 ## 1. Diagnostics, Billing & Offline Catalogs
 
-- `studio doctor [--json]` — Check server reachability, auth (`GET /api/style-presets` strict 401 probe), and local FFmpeg/ffprobe filter capabilities (`subtitles`, `drawtext`, `hstack`, CJK font).
+- `studio doctor [--require-auth] [--json]` — Check server reachability, auth (`GET /api/style-presets` strict 401 probe), and local FFmpeg/ffprobe filter capabilities (`subtitles`, `drawtext`, `hstack`, CJK font). Exits `1` when key is set and auth fails, or when `--require-auth` is passed without `STUDIO_API_KEY`.
+- `studio quota [--json]` — `$0` inspect tenant deduplicated storage usage, backend project cap (`30`), and inflight concurrency limits (`exports`/`image_jobs`/`video_runs`).
 - `studio billing [--gateway-url URL] [--since EPOCH|ISO8601] [--limit N] [--all-types] [--raw] [--json]` — Query real gateway consumption via `Authorization: Bearer $STUDIO_API_KEY` `GET /api/log/token` (`500,000 quota = $1`, defaults to `type=2` only; redacts secrets and omits `ip`/`username` unless `--raw`).
 - `studio lexicon QUERY [--category NAME] [--json]` — `$0` offline visual-grammar lookup.
 - `studio framing-catalog [--category NAME] [--online] [--json]` — `$0` 16-card no-text SVG camera framing catalog (offline YAML by default; `--online` queries server API).
@@ -71,5 +72,5 @@
 - `studio inspect-reel PROJECT [--json]` — Generate seam contact sheets across included shots.
 - `studio trim PROJECT --shot SHOT [--start SEC] [--end SEC] [--json]` — Absolute seconds; does not increment retry depth.
 - `studio lock-voice PROJECT --shot SHOT [--max-sec S] [--start-sec S] [--apply-all-r2v] [--to-shots 2,8] [--speaker NAME] [--json]` — Extract MP3 voice ref; `--speaker` matches `dialogue_speaker` strictly (fallback to `name:`/`name：` prefix only when empty; never binds by `asset_ids`).
-- `studio export PROJECT [--draft] [--out FILE] [--srt FILE] [--soft-subtitles] [--burn-subtitles] [--font FILE] [--bgm FILE|ASSET_ID] [--bgm-volume-db DB] [--bgm-offset-sec S] [--audio-fade-ms MS] [--no-loudnorm] [--dialogue-protection off|extend_picture|lock_picture_lcut] [--protect-dialogue] [--json]` — Export MP4 + optional SRT/subtitles (`lock_picture_lcut` keeps picture locked and preserves full dialogue across cuts).
+- `studio export PROJECT [--draft] [--out FILE] [--srt FILE] [--soft-subtitles] [--no-soft-subtitles] [--burn-subtitles] [--font FILE] [--bgm FILE|ASSET_ID] [--bgm-volume-db DB] [--bgm-offset-sec S] [--bgm-dips-json JSON_OR_FILE] [--ambience-asset FILE|ASSET_ID] [--ambience-volume-db DB] [--audio-fade-ms MS] [--no-loudnorm] [--dialogue-protection off|extend_picture|lock_picture_lcut] [--protect-dialogue] [--json]` — Export MP4 + optional SRT/subtitles (`lock_picture_lcut` keeps picture locked and preserves full dialogue across cuts; cloud `mov_text` soft subtitles default on unless `--no-soft-subtitles` is set).
 - `studio mix-audio --video MP4 --clips-manifest JSON --speech JSON [--audio-cue YAML|JSON] [--shot-sources JSON|YAML] [--workdir DIR] [--output MP4] [--overwrite] [--allow-bgm-overlay] [--dry-run] [--json]` — `$0` local declarative audio mixer (strict `--workdir` containment, zero video re-encoding, subtitle packet parity).

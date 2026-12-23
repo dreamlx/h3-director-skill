@@ -17,7 +17,7 @@ uv venv && uv pip install -r requirements.txt
 Offline commands require **no `STUDIO_API_KEY`, no network, and $0** (in standalone skill installs, paths below are relative to `skills/h3-director/`; from the skill repo root, prefix `skills/h3-director/`):
 
 ```bash
-python3 scripts/h3_director.py audit-plan templates/hk_noir_60s.yaml --offline --target-sec 60
+python3 scripts/h3_director.py audit-plan templates/hk_noir_60s.yaml --offline
 python3 scripts/h3_director.py framing-catalog --category "对白与特写" --json
 python3 scripts/h3_director.py lexicon "压抑 难过" --category urban_subtext
 ```
@@ -98,6 +98,6 @@ studio billing --since $T0 --json                                    # strictly 
 
 ## References (Load On Demand)
 
-- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 31 CLI commands
+- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 32 CLI commands (incl. `studio quota`, `doctor --require-auth`, async `export-jobs`)
 - [BLUEPRINT_SCHEMA.md](references/BLUEPRINT_SCHEMA.md) — YAML/JSON blueprint schema and field typos
 - [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) — Model limits, H3-IR guardrails, and QA recovery recipes
