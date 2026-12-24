@@ -185,8 +185,14 @@ def cmd_bgm_list(args: argparse.Namespace) -> int:
         meta = " | ".join(part for part in (dur_str, mood, lic, tags) if part)
         lines.append(f"  builtin:{tid}  {title} ({meta})")
     if not tracks:
-        lines.append("  (no built-in tracks available)")
-    lines.append("Usage: studio export PROJECT --bgm builtin:<id> [--bgm-offset-sec S] [--bgm-volume-db DB]")
+        lines.append("  (no built-in tracks configured on this server yet)")
+        lines.append(
+            "Tip: For single-shot clips (<=15s), use H3 native music_en. For multi-shot reels, "
+            "pass your own audio file via: export PROJECT --bgm ./song.mp3 [--bgm-offset-sec S] "
+            "[--bgm-volume-db DB] (or mix locally with mix-audio / ffmpeg)."
+        )
+    else:
+        lines.append("Usage: studio export PROJECT --bgm builtin:<id> [--bgm-offset-sec S] [--bgm-volume-db DB]")
     common._emit(data, as_json=args.json, text="\n".join(lines))
     return 0
 

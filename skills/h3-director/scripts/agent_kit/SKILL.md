@@ -9,28 +9,27 @@ description: Evidence-driven Director CLI workflow for authoring, auditing, gene
 
 Follow these 4 steps whenever a new user starts from scratch:
 
-1. **Environment & invocation**: Create `.venv` and install `requirements.txt` (`PyYAML`, `httpx`, `Pillow`) if missing. In non-interactive agent subshells (Codex / Claude Code), `alias` does **not** persist across commands—invoke `.venv/bin/python <path-to-cli> ...` directly.
+1. **Environment & invocation**: Create `.venv` and install `requirements.txt` (`PyYAML`, `httpx`, `Pillow`) using Python 3.10+. In non-interactive agent subshells (Codex / Claude Code), `alias` does **not** persist across commands—invoke `.venv/bin/python <path-to-cli> ...` directly (never bare `python3` after installing into `.venv`).
 2. **Doctor & API key**: Run `doctor --json` (standalone `scripts/h3_director.py` defaults `STUDIO_BASE_URL` to `https://studio.ai4all.me`). If `has_studio_api_key` is `false`, ask the user to grab a key from `https://h3.ai4all.me` and export `STUDIO_API_KEY` (never accept keys as CLI flags). Missing local FFmpeg only limits contact sheets, `mix-audio`, and hard burn-in—cloud generation and cloud MP4 export with `mov_text` soft subtitles still work.
-3. **3 plain-language questions before spending money**: (a) story/clip idea & rough length, (b) aspect ratio (`9:16` vertical or `16:9` horizontal), and (c) USD budget cap (reference: single 5s clip `~$0.13–$0.46`; 3-shot draft reel `~$1.5–$2.5`). Also note that if they already have reference photos or their own music file, they can share those paths.
-4. **Preview & receipt**: After `export`, open the MP4 locally (`open film.mp4` on macOS) and report actual spend from `studio billing --since $T0`.
+3. **3 plain-language questions before spending money**: (a) story/clip idea & rough length, (b) aspect ratio (`9:16` vertical or `16:9` horizontal), and (c) USD budget cap (**project-level cumulative cap** across video + image; reference: single 5s clip `~$0.13–$0.46`; 3-shot draft reel `~$1.5–$2.5`). Also ask if they have reference photos or their own music file (`--bgm ./song.mp3`)—for single-shot clips `<= 15s`, H3 native `music_en` is already enough.
+4. **Preview & receipt**: After `export`, open the MP4 locally (`open film.mp4` on macOS) and report actual spend from `billing --since $T0`.
 
 ## Setup & Zero-Cost Offline Path
 
-Install dependencies in a clean virtualenv (Python 3.11+):
+Install dependencies in a clean virtualenv (**Python 3.10+**):
 
 ```bash
 uv venv && uv pip install -r requirements.txt
 # or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
-Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Path convention:
-- From this repository root (`ai4all-studio/`): run commands as shown below (`agent_kit/...`).
-- In standalone `h3-director-skill` installs: from the skill repo root use `skills/h3-director/scripts/h3_director.py` and `skills/h3-director/templates/hk_noir_60s.yaml` (matches `README.md`); inside `skills/h3-director/` omit the `skills/h3-director/` prefix.
+Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Always run with `.venv/bin/python` (path shown from repo root; if `cd`ed into `skills/h3-director/`, omit the `skills/h3-director/` prefix):
 
 ```bash
-python3 agent_kit/studio_cli.py audit-plan agent_kit/templates/hk_noir_60s.yaml --offline
-python3 agent_kit/studio_cli.py framing-catalog --category "对白与特写" --json
-python3 agent_kit/studio_cli.py lexicon "压抑 难过" --category urban_subtext
+CLI=".venv/bin/python agent_kit/studio_cli.py"
+$CLI audit-plan agent_kit/templates/hk_noir_60s.yaml --offline
+$CLI framing-catalog --category "对白与特写" --json
+$CLI lexicon "压抑 难过" --category urban_subtext
 ```
 
 For authenticated server commands, pass credentials via environment variables only (never on the CLI):
@@ -38,7 +37,7 @@ For authenticated server commands, pass credentials via environment variables on
 ```bash
 export STUDIO_BASE_URL="https://studio.ai4all.me"   # default in standalone h3_director.py; monorepo defaults to http://127.0.0.1:8090
 export STUDIO_API_KEY="sk-..."
-alias studio="python3 agent_kit/studio_cli.py"     # interactive shells only; agent subshells should call .venv/bin/python directly
+alias studio=".venv/bin/python agent_kit/studio_cli.py"  # interactive shells only; agent subshells should call $CLI directly
 ```
 
 ## Dual-Brain Capability Routing
@@ -61,6 +60,8 @@ Pause at these 3 checkpoints unless the user explicitly authorizes autonomous en
 3. **Checkpoint C — 480P Draft Reel Review**: Generate `Turbo4 480P` drafts first. Present `inspect-shot` / `qa-shot` findings so the user picks which shots to trim, reroll, lock with `first_frame + i2v`, upgrade to `768P`/`2K`, or export with BGM.
 
 ## Recommended Core Workflow
+
+> In commands below, `studio` is shorthand for `.venv/bin/python agent_kit/studio_cli.py` (in agent subshells, invoke `.venv/bin/python` directly rather than relying on `alias`).
 
 ```bash
 # 0. Diagnostics, Billing Baseline & Blueprint ($0)
@@ -114,7 +115,7 @@ studio billing --since $T0 --json                                    # strictly 
 3. **Budget & depth discipline**: Local SQLite ledger tracks CLI-managed estimates (`--budget-usd` on `shot-gen` / `assets-gen` / `asset edit` / `compose-keyframe` enforces a **cumulative project-level** video+image cap, not per-command). Retry `max_depth` is tracked separately for `draft` vs `upgrade` (`final`/`2k`). Reconcile actual gateway spend via `T0` → `studio billing --since $T0` (avoid sharing `--raw` externally).
 4. **Explicit selection & downstream invalidation**: New runs may not overwrite an existing succeeded `active_run_id`. Always verify with `studio status` and call `select-run`. After changing shot N (`select-run` / `trim` / `skip`), re-run `continue-frame` on downstream `i2v` shots referencing shot N's tail.
 5. **Voice-lock & `i2v` mutex**: `lock-voice` defaults to `apply_to_other_shots=false`. With `--speaker <name>`, matching checks `dialogue_speaker` strictly (never binds blindly by `asset_ids`). Switching to `i2v` requires clearing bound voice/video references (`--audio-asset "" --video-asset-ids ""`).
-6. **Zero-leak, music & clean exports**: Never pass plaintext API keys in CLI arguments or logs. For a **single-shot clip (`<= 15s`)**, H3 native `music_en` is sufficient; for **multi-shot reels**, leave `music_en: ""` (avoid cross-cut music jumps) and attach project-level BGM (`studio bgm-list` -> `--bgm builtin:<id>`, or user's local audio file) with `--dialogue-protection lock_picture_lcut`.
+6. **Zero-leak, music & clean exports**: Never pass plaintext API keys in CLI arguments or logs. For a **single-shot clip (`<= 15s`)**, H3 native `music_en` is sufficient. For **multi-shot reels**, leave `music_en: ""` (avoid cross-cut music jumps) and ask the user for their own audio file (`--bgm ./song.mp3`) or mix locally (`mix-audio` / `ffmpeg`) with `--dialogue-protection lock_picture_lcut`. Only use `--bgm builtin:<id>` when `bgm-list` returns tracks (`count > 0`; servers may have no built-in tracks configured yet).
 
 ## References (Load On Demand)
 

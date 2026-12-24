@@ -11,8 +11,8 @@ Pick the simplest tier that fits the video:
 | Scenario | Music Choice | Command / Field |
 |---|---|---|
 | **Single-shot clip (`<= 15s`)** | Use **H3 native `music_en`** directly — simplest path for one-off clips, zero external music setup needed. | Set `music_en` in the shot blueprint or via `patch-shot --music "..."`. |
-| **Multi-shot reel, user has no music file** | Leave `music_en: ""` (prevents jarring music restarts at shot cuts). Pick a free CC0/PD built-in track from the server catalog. | `studio bgm-list` -> `studio export PROJECT --bgm builtin:<id> --dialogue-protection lock_picture_lcut` |
-| **User has their own music file** | Ask if the user wants to supply a local `.mp3`/`.wav`/`.m4a` track (auto-uploaded as `bgm_audio`). Keep `music_en: ""` across shots. | `studio export PROJECT --bgm ./song.mp3 --bgm-offset-sec 12 --bgm-dips-json dips.json` |
+| **Multi-shot reel (default recommended)** | Leave `music_en: ""` (prevents jarring music restarts at shot cuts). Ask the user for their own local `.mp3`/`.wav`/`.m4a` file (auto-uploaded as `bgm_audio`), or mix locally with `mix-audio` / `ffmpeg`. | `studio export PROJECT --bgm ./song.mp3 --bgm-offset-sec 12 --bgm-dips-json dips.json --dialogue-protection lock_picture_lcut` |
+| **Server built-in catalog (optional)** | Some Studio servers may not pre-bundle built-in tracks (`count: 0`). Run `studio bgm-list` first; use `--bgm builtin:<id>` only when tracks are returned. | `studio bgm-list` -> `studio export PROJECT --bgm builtin:<id>` |
 
 Optional ambience bed (rain, room tone, street): add `--ambience-asset ./rain.wav --ambience-volume-db -24`.
 
