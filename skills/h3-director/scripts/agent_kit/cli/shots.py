@@ -963,6 +963,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             active_run_id = None
             selected = None
 
+        newer_unselected = bool(selected is False and final_run.get("status") == "succeeded")
         if selected is True:
             selected_text = "selected=true"
         elif selected is False:
@@ -970,10 +971,18 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         else:
             selected_text = "selected=unknown"
 
-        note = (
-            f"Remember: if you prefer this run over the currently selected one, run "
-            f"`studio select-run {proj['id']} --shot {shot['shot_index']} --run {final_run['id']}`."
-        )
+        if newer_unselected:
+            note = (
+                f"WARNING: New succeeded run {final_run['id']} was NOT auto-selected; "
+                f"shot #{shot['shot_index']} is still using active_run_id={active_run_id or 'none'}. "
+                f"Export will use the old run until you run: "
+                f"studio select-run {proj['id']} --shot {shot['shot_index']} --run {final_run['id']}"
+            )
+        else:
+            note = (
+                f"Remember: if you prefer this run over the currently selected one, run "
+                f"`studio select-run {proj['id']} --shot {shot['shot_index']} --run {final_run['id']}`."
+            )
         out = {
             "project_id": proj["id"],
             "shot_index": shot["shot_index"],
@@ -983,6 +992,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             "deduplicated": dedup,
             "active_run_id": active_run_id,
             "selected": selected,
+            "newer_unselected_candidate": newer_unselected,
             "run": {
                 "id": final_run["id"],
                 "status": final_run["status"],
@@ -1020,51 +1030,86 @@ def cmd_select_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_prev_frame_cas_payload(proj: dict[str, Any], shot: dict[str, Any]) -> dict[str, Any]:
+def _resolve_prev_frame_cas_payload(
+    proj: dict[str, Any],
+    shot: dict[str, Any],
+    *,
+    bind_as: str = "first_frame",
+    replace_refs: bool = False,
+    source_run_id: str | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {}
     if proj.get("plan_version") is not None:
         payload["expected_plan_version"] = int(proj["plan_version"])
     if shot.get("updated_at") is not None:
         payload["expected_shot_updated_at"] = float(shot["updated_at"])
-    shots = sorted(proj.get("shots") or [], key=lambda s: int(s.get("shot_index") or 0))
     runs = proj.get("runs") or []
-    prev_shots = [
-        s
-        for s in shots
-        if int(s.get("shot_index") or 0) < int(shot.get("shot_index") or 0)
-        and s.get("included", True)
-    ]
-    if prev_shots:
-        prev_shot = prev_shots[-1]
-        runs_by_id = {r.get("id"): r for r in runs if r.get("id")}
-        prev_run = runs_by_id.get(prev_shot.get("active_run_id"))
-        if not prev_run or prev_run.get("status") != "succeeded" or not prev_run.get("media_path"):
-            candidates = [
-                r
-                for r in runs
-                if r.get("shot_id") == prev_shot.get("id")
-                and r.get("status") == "succeeded"
-                and r.get("media_path")
-            ]
-            prev_run = candidates[0] if candidates else None
-        if prev_shot.get("id"):
-            payload["expected_source_shot_id"] = str(prev_shot["id"])
-        if prev_run and prev_run.get("id"):
-            payload["expected_source_run_id"] = str(prev_run["id"])
+    explicit_rid = (source_run_id or "").strip()
+    if explicit_rid:
+        payload["source_run_id"] = explicit_rid
+        found = next((r for r in runs if str(r.get("id") or "") == explicit_rid), None)
+        if found:
+            if found.get("shot_id"):
+                payload["expected_source_shot_id"] = str(found["shot_id"])
+            payload["expected_source_run_id"] = explicit_rid
+    else:
+        shots = sorted(proj.get("shots") or [], key=lambda s: int(s.get("shot_index") or 0))
+        prev_shots = [
+            s
+            for s in shots
+            if int(s.get("shot_index") or 0) < int(shot.get("shot_index") or 0)
+            and s.get("included", True)
+        ]
+        if prev_shots:
+            prev_shot = prev_shots[-1]
+            runs_by_id = {r.get("id"): r for r in runs if r.get("id")}
+            prev_run = runs_by_id.get(prev_shot.get("active_run_id"))
+            if not prev_run or prev_run.get("status") != "succeeded" or not prev_run.get("media_path"):
+                candidates = [
+                    r
+                    for r in runs
+                    if r.get("shot_id") == prev_shot.get("id")
+                    and r.get("status") == "succeeded"
+                    and r.get("media_path")
+                ]
+                prev_run = candidates[0] if candidates else None
+            if prev_shot.get("id"):
+                payload["expected_source_shot_id"] = str(prev_shot["id"])
+            if prev_run and prev_run.get("id"):
+                payload["expected_source_run_id"] = str(prev_run["id"])
+    if bind_as != "first_frame":
+        payload["bind_as"] = bind_as
+    if replace_refs:
+        payload["replace_refs"] = True
     return payload
 
 
 def cmd_continue_frame(args: argparse.Namespace) -> int:
+    as_ref = bool(getattr(args, "as_ref", False))
+    replace_refs = bool(getattr(args, "replace_refs", False))
+    source_run_id = getattr(args, "source_run", None)
+    if replace_refs and not as_ref:
+        raise StudioClientError("--replace-refs requires --as-ref.")
+    bind_as = "r2v_ref" if as_ref else "first_frame"
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         shot = common._find_shot(proj, args.shot)
-        cas_payload = _resolve_prev_frame_cas_payload(proj, shot)
+        cas_payload = _resolve_prev_frame_cas_payload(
+            proj,
+            shot,
+            bind_as=bind_as,
+            replace_refs=replace_refs,
+            source_run_id=source_run_id,
+        )
         resp = client.use_prev_last_frame(shot["id"], cas_payload)
-    common._emit(
-        resp,
-        as_json=args.json,
-        text=f"Shot #{shot['shot_index']} switched to i2v with extracted frame asset {resp['asset']['id']}.",
-    )
+    if bind_as == "r2v_ref":
+        msg = (
+            f"Shot #{shot['shot_index']} bound extracted frame asset {resp['asset']['id']} "
+            f"as r2v reference (mode={resp['shot'].get('mode') or 'unchanged'}, replace_refs={replace_refs})."
+        )
+    else:
+        msg = f"Shot #{shot['shot_index']} switched to i2v with extracted frame asset {resp['asset']['id']}."
+    common._emit(resp, as_json=args.json, text=msg)
     return 0
 
 
@@ -1293,9 +1338,28 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sr.add_argument("--shot", required=True)
     sr.add_argument("--run", required=True)
 
-    cf = sub.add_parser("continue-frame", parents=[parent], help="Extract previous included shot tail frame and switch this shot to i2v.")
+    cf = sub.add_parser(
+        "continue-frame",
+        parents=[parent],
+        help="Extract preceding shot tail frame and bind as i2v first_frame (default) or r2v reference (--as-ref).",
+    )
     cf.add_argument("project")
     cf.add_argument("--shot", required=True)
+    cf.add_argument(
+        "--as-ref",
+        action="store_true",
+        help="Bind extracted tail frame as an r2v reference image without switching mode to i2v.",
+    )
+    cf.add_argument(
+        "--replace-refs",
+        action="store_true",
+        help="With --as-ref, replace existing shot asset_ids with only the extracted tail frame (1-ref r2v).",
+    )
+    cf.add_argument(
+        "--source-run",
+        default=None,
+        help="Extract tail frame from a specific succeeded run ID on a preceding shot instead of only the previous included shot's active run.",
+    )
 
     uv = sub.add_parser("upload-video", parents=[parent], help="Upload a 2-15s motion/blocking reference video (ref_video) for H3 Ref2VA.")
     uv.add_argument("project")

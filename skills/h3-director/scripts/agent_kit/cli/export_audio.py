@@ -288,15 +288,50 @@ def cmd_export(args: argparse.Namespace) -> int:
         client.download_studio_media(exp["video_url"], out_mp4, verify_video=True)
 
     runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}
+    runs_by_shot: dict[str, list[dict[str, Any]]] = {}
+    for r in proj.get("runs") or []:
+        if r.get("shot_id"):
+            runs_by_shot.setdefault(str(r["shot_id"]), []).append(r)
     res_map: dict[str, list[int]] = {}
     draft_upgrade_shots: list[int] = []
     draft_upgrade_est_usd = 0.0
+    selected_runs: list[dict[str, Any]] = []
+    newer_unselected_runs: list[dict[str, Any]] = []
     from studio_shared.pricing import estimate_video_cost
 
-    for s in proj.get("shots") or []:
+    for s in sorted(proj.get("shots") or [], key=lambda x: int(x.get("shot_index") or 0)):
         if not s.get("included", True):
             continue
-        ar = runs_by_id.get(s.get("active_run_id") or "")
+        active_id = s.get("active_run_id") or ""
+        ar = runs_by_id.get(active_id)
+        if ar and ar.get("status") == "succeeded":
+            selected_runs.append(
+                {
+                    "shot_index": int(s["shot_index"]),
+                    "shot_id": s.get("id"),
+                    "active_run_id": ar.get("id"),
+                    "mode": ar.get("mode") or s.get("mode"),
+                    "resolution": ar.get("resolution"),
+                }
+            )
+            active_created = float(ar.get("created_at") or 0.0)
+            newer = [
+                r
+                for r in runs_by_shot.get(str(s.get("id") or ""), [])
+                if r.get("status") == "succeeded"
+                and r.get("id") != ar.get("id")
+                and float(r.get("created_at") or 0.0) > active_created
+            ]
+            if newer:
+                newer.sort(key=lambda r: float(r.get("created_at") or 0.0), reverse=True)
+                newer_unselected_runs.append(
+                    {
+                        "shot_index": int(s["shot_index"]),
+                        "shot_id": s.get("id"),
+                        "active_run_id": ar.get("id"),
+                        "newer_run_ids": [str(r["id"]) for r in newer],
+                    }
+                )
         if ar and ar.get("status") == "succeeded" and ar.get("resolution"):
             res_key = str(ar["resolution"]).upper()
             res_map.setdefault(res_key, []).append(int(s["shot_index"]))
@@ -344,6 +379,8 @@ def cmd_export(args: argparse.Namespace) -> int:
         "clips_manifest": exp.get("clips_manifest") or [],
         "resolution_warnings": resolution_warnings,
         "draft_upgrade_hint": draft_upgrade_hint,
+        "selected_runs": selected_runs,
+        "newer_unselected_runs": newer_unselected_runs,
         "audio_warnings": exp.get("audio_warnings") or [],
         "audio_post": exp.get("audio_post") or {},
         "effective_dialogue_protection_mode": exp.get("effective_dialogue_protection_mode"),
@@ -376,6 +413,17 @@ def cmd_export(args: argparse.Namespace) -> int:
     ]
     for rw in resolution_warnings:
         lines.append(f"WARN: {rw}")
+    if selected_runs:
+        sel_str = ", ".join(
+            f"#{sr['shot_index']}={sr['active_run_id']}({sr.get('mode') or '?'}/{sr.get('resolution') or '?'})"
+            for sr in selected_runs
+        )
+        lines.append(f"Selected runs: {sel_str}")
+    for nu in newer_unselected_runs:
+        lines.append(
+            f"WARN: Shot #{nu['shot_index']} exported active_run_id={nu['active_run_id']}, "
+            f"but newer succeeded run(s) {', '.join(nu['newer_run_ids'])} exist (run 'studio select-run' to switch)."
+        )
     if draft_upgrade_hint:
         lines.append(
             f"TIP: Draft 480P shot(s) {draft_upgrade_hint['draft_shot_indices']} can be upgraded to 768P "

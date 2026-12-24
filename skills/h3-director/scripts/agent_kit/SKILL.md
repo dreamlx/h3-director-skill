@@ -89,6 +89,7 @@ studio compose-keyframe PROJECT --shot 1 --slot first_frame --n 1 --dry-run
 # r2v accepts 1..9 ready refs: prefer 1-ref r2v for push-in/dolly/orbit/OTS camera moves (avoids i2v ghosting/tearing);
 # reserve i2v for fixed-camera acting or exact tail-frame continuation.
 studio patch-shot PROJECT --shot 1 --assets "剧照" --mode r2v        # 1-ref r2v for moving camera
+studio continue-frame PROJECT --shot 2 --as-ref --replace-refs       # extract prev tail frame as r2v ref (optional --source-run RUN_ID)
 studio patch-shot PROJECT --shot 1 --first-frame "剧照" --mode i2v   # $0 reuse existing image as first_frame
 studio patch-shot PROJECT --shot 1 --audio-asset "" --video-asset-ids ""  # clear mutex before i2v
 studio patch-shot PROJECT --shot 3 --framing cu --clear-override --expected-updated-at TS
