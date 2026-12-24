@@ -44,6 +44,7 @@ MIN_TRIM_SEGMENT_SEC = 0.1
 
 TIER_MAP: dict[str, tuple[str, str]] = {
     "draft": ("MiniMax-H3-Turbo4", "480P"),
+    "turbo8": ("MiniMax-H3-Turbo8", "768P"),
     "final": ("MiniMax-H3", "768P"),
     "2k": ("MiniMax-H3", "2K"),
 }

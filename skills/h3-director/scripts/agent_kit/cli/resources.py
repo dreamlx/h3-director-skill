@@ -468,19 +468,30 @@ def cmd_asset(args: argparse.Namespace) -> int:
             if raw_prompt_flag:
                 payload["raw_prompt"] = True
             if args.dry_run:
+                import hashlib
+
+                prompt_sha = hashlib.sha256(resolved_prompt.strip().encode("utf-8")).hexdigest()
                 out = {
                     "dry_run": True,
                     "asset_id": target["id"],
+                    "raw_prompt_mode": raw_prompt_flag,
+                    "prompt_sha256": prompt_sha,
                     "request": payload,
                     "resolved_reference_ids": ordered_ids,
                     "pricing": pricing,
+                    "note": (
+                        "Raw passthrough strips control chars and leading/trailing whitespace (including final newline)."
+                        if raw_prompt_flag
+                        else ""
+                    ),
                 }
                 common._emit(
                     out,
                     as_json=args.json,
                     text=(
                         f"DRY RUN asset edit {target['id']}: n={args.n} refs={len(ordered_ids)} "
-                        f"format={args.format} ratio={ratio_val} {common.format_pricing_note(pricing)}"
+                        f"format={args.format} ratio={ratio_val} raw={raw_prompt_flag} "
+                        f"sha256={prompt_sha[:12]} {common.format_pricing_note(pricing)}"
                     ),
                 )
                 return 0

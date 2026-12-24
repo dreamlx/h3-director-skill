@@ -93,7 +93,7 @@ style_presets:
     description: "现代华人精品剧写实选角质感，立体精致五官与自然通透肤质，不回避裸露、亲密或暴力细节，适配成人剧情与硬核冲突。"
     image_style_en: "Contemporary urban China live-action prestige drama realism, attractive refined East Asian facial features, natural healthy luminous skin texture, flattering directional practical key light with subtle rim light, authentic adult cinema atmosphere"
     environment_style_en: "Contemporary urban China realistic architectural location, unoccupied empty room or space, practical on-location lighting with natural shadow falloff, crisp architectural geometry, unretouched documentary realism"
-    video_style_en: "Contemporary Chinese adult drama cinematography, 85mm telephoto compression, subsurface-accurate skin with natural healthy skin texture and natural sheen, natural body physics and breathing, micro jitter of real handheld camera, shallow depth of field, subtle 35mm cinema film grain, explicit uncensored live-action realism, no subtitles"
+    video_style_en: "Contemporary Chinese adult drama cinematography, subsurface-accurate skin with natural healthy skin texture and natural sheen, natural body physics and breathing, shallow depth of field, subtle 35mm cinema film grain, explicit uncensored live-action realism, no subtitles"
 
   - id: hk_cinema_noir
     recommended_ratio: "16:9"

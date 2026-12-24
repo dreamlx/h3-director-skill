@@ -373,55 +373,58 @@ def build_contact_sheet(
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out_png.with_suffix(".tmp.png")
-    with tempfile.TemporaryDirectory(prefix="studio_cs_") as td:
-        tmp_dir = Path(td)
-        frame_files: list[Path] = []
-        for idx, (name, ts) in enumerate(panels):
-            fp = tmp_dir / f"p{idx}.png"
-            lbl = name if dense_interval_sec is not None else f"{name} {ts:.2f}s"
-            _extract_scaled_frame(
-                video_path,
-                ts,
-                fp,
-                box_w=box_size,
-                box_h=box_size,
-                label=lbl,
-                use_drawtext=use_dt,
-                ffmpeg_bin=ffmpeg_bin,
-            )
-            frame_files.append(fp)
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio_cs_") as td:
+            tmp_dir = Path(td)
+            frame_files: list[Path] = []
+            for idx, (name, ts) in enumerate(panels):
+                fp = tmp_dir / f"p{idx}.png"
+                lbl = name if dense_interval_sec is not None else f"{name} {ts:.2f}s"
+                _extract_scaled_frame(
+                    video_path,
+                    ts,
+                    fp,
+                    box_w=box_size,
+                    box_h=box_size,
+                    label=lbl,
+                    use_drawtext=use_dt,
+                    ffmpeg_bin=ffmpeg_bin,
+                )
+                frame_files.append(fp)
 
-        if dense_interval_sec is not None and len(frame_files) > 4:
-            cols = 4
-            rows = (len(frame_files) + cols - 1) // cols
-            cmd = [ffmpeg_bin, "-y", "-v", "error"]
-            for fp in frame_files:
-                cmd.extend(["-i", str(fp)])
-            chains: list[str] = []
-            row_tags: list[str] = []
-            for r in range(rows):
-                chunk = [f"[{i}:v]" for i in range(r * cols, min(len(frame_files), (r + 1) * cols))]
-                while len(chunk) < cols:
-                    pad_tag = f"[pad_{r}_{len(chunk)}]"
-                    chains.append(f"color=c=0x16161a:s={box_size}x{box_size}:d=1{pad_tag}")
-                    chunk.append(pad_tag)
-                rtag = f"[r{r}]"
-                chains.append(f"{''.join(chunk)}hstack=inputs={cols}{rtag}")
-                row_tags.append(rtag)
-            chains.append(f"{''.join(row_tags)}vstack=inputs={rows}[outv]")
-            cmd.extend(["-filter_complex", ";".join(chains), "-map", "[outv]", "-frames:v", "1", str(tmp_out)])
-        elif len(frame_files) == 1:
-            cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", str(frame_files[0]), str(tmp_out)]
-        else:
-            cmd = [ffmpeg_bin, "-y", "-v", "error"]
-            for fp in frame_files:
-                cmd.extend(["-i", str(fp)])
-            cmd.extend(["-filter_complex", f"hstack=inputs={len(frame_files)}", str(tmp_out)])
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
-            tmp_out.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to stitch contact sheet: {(proc.stderr or '').strip()[:300]}")
-        os.replace(tmp_out, out_png)
+            if dense_interval_sec is not None and len(frame_files) > 4:
+                cols = 4
+                rows = (len(frame_files) + cols - 1) // cols
+                cmd = [ffmpeg_bin, "-y", "-v", "error"]
+                for fp in frame_files:
+                    cmd.extend(["-i", str(fp)])
+                chains: list[str] = []
+                row_tags: list[str] = []
+                for r in range(rows):
+                    chunk = [f"[{i}:v]" for i in range(r * cols, min(len(frame_files), (r + 1) * cols))]
+                    while len(chunk) < cols:
+                        pad_tag = f"[pad_{r}_{len(chunk)}]"
+                        chains.append(f"color=c=0x16161a:s={box_size}x{box_size}:d=1{pad_tag}")
+                        chunk.append(pad_tag)
+                    rtag = f"[r{r}]"
+                    chains.append(f"{''.join(chunk)}hstack=inputs={cols}{rtag}")
+                    row_tags.append(rtag)
+                chains.append(f"{''.join(row_tags)}vstack=inputs={rows}[outv]")
+                cmd.extend(["-filter_complex", ";".join(chains), "-map", "[outv]", "-frames:v", "1", str(tmp_out)])
+            elif len(frame_files) == 1:
+                cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", str(frame_files[0]), str(tmp_out)]
+            else:
+                cmd = [ffmpeg_bin, "-y", "-v", "error"]
+                for fp in frame_files:
+                    cmd.extend(["-i", str(fp)])
+                cmd.extend(["-filter_complex", f"hstack=inputs={len(frame_files)}", str(tmp_out)])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                raise RuntimeError(f"Failed to stitch contact sheet: {(proc.stderr or '').strip()[:300]}")
+            os.replace(tmp_out, out_png)
+    except Exception:
+        tmp_out.unlink(missing_ok=True)
+        raise
 
     return {
         "out_png": str(out_png),

@@ -399,6 +399,14 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
     ledger = common.get_ledger(args)
     ledger.record_project(proj["id"], proj["title"], str(bp_path.resolve()))
     created_new_project = bool(created_shell_pid) or bool(resp.get("created_new_project"))
+    forked_from = args.project if (args.project != "new" and created_new_project) else None
+    fork_note = (
+        f"Project {args.project} already contained assets/shots/runs, so replace_mode={replace_mode} "
+        f"kept it untouched and created a new project {proj['id']}. "
+        f"Note: import-plan intentionally only allows replace_mode=auto|new_project to protect existing work."
+        if forked_from
+        else ""
+    )
     out = {
         "project_id": proj["id"],
         "title": proj["title"],
@@ -408,7 +416,10 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
         "import_meta": resp.get("import_meta"),
         "source_format": fmt,
         "audit_warnings": audit["warnings"],
+        **({"forked_from_project_id": forked_from, "note": fork_note} if forked_from else {}),
     }
+    if fork_note and not args.json:
+        print(f"WARNING: {fork_note}", file=sys.stderr)
     common._emit(
         out,
         as_json=args.json,

@@ -153,7 +153,13 @@ class StudioClient:
             msg = redact_secret(f"Request timed out ({method} {path}): {exc}", self._api_key)
             raise StudioClientError(msg, uncertain_submit=mark_submit_uncertain) from exc
         except httpx.HTTPError as exc:
-            msg = redact_secret(f"Network error ({method} {path}): {exc}", self._api_key)
+            hint = ""
+            if isinstance(exc, httpx.ConnectError) and self._origin[1].startswith(("127.0.0.1", "localhost", "[::1]")):
+                hint = (
+                    " Hint: local Studio server is not running; "
+                    "pass --base-url https://studio.ai4all.me or export STUDIO_BASE_URL=https://studio.ai4all.me."
+                )
+            msg = redact_secret(f"Network error ({method} {path}): {exc}{hint}", self._api_key)
             raise StudioClientError(msg, uncertain_submit=mark_submit_uncertain) from exc
 
         if 300 <= resp.status_code < 400:

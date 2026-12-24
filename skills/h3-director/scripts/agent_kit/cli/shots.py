@@ -296,6 +296,33 @@ def cmd_revise_shot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _enrich_asset_dry_run_preview(
+    client: Any,
+    asset_id: str,
+    preview_body: dict[str, Any],
+    raw_prompt_flag: bool,
+    entry: dict[str, Any],
+) -> None:
+    try:
+        prev = client.compile_preview_asset(asset_id, preview_body)
+        if isinstance(prev, dict):
+            cp_text = str(prev.get("compiled_prompt") or "")
+            entry["raw_prompt_mode"] = bool(prev.get("raw_prompt_mode"))
+            entry["compiled_prompt"] = cp_text
+            entry["compiled_prompt_sha256"] = hashlib.sha256(
+                cp_text.encode("utf-8")
+            ).hexdigest()
+            if prev.get("token_advisory") is not None:
+                entry["token_advisory"] = prev.get("token_advisory")
+    except StudioClientError as exc:
+        if exc.status_code is not None and 400 <= exc.status_code < 500:
+            raise
+    except Exception:
+        pass
+    if raw_prompt_flag:
+        entry["note"] = "Raw passthrough strips leading/trailing whitespace (including final newline) and control chars."
+
+
 def cmd_assets_gen(args: argparse.Namespace) -> int:
     prompt_arg = common._resolve_prompt_arg(
         getattr(args, "prompt", None), getattr(args, "prompt_file", None)
@@ -361,16 +388,17 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 if seed_arg is not None:
                     payload["seed"] = int(seed_arg)
                 if args.dry_run:
-                    results.append(
-                        {
-                            "asset_id": a["id"],
-                            "name": a["name"],
-                            "kind": a["kind"],
-                            "asset_format": "turnaround_4view" if turnaround_spec is not None else a.get("asset_format"),
-                            "raw_prompt": raw_prompt_flag,
-                            "dry_run": True,
-                        }
-                    )
+                    entry: dict[str, Any] = {
+                        "asset_id": a["id"],
+                        "name": a["name"],
+                        "kind": a["kind"],
+                        "asset_format": "turnaround_4view" if turnaround_spec is not None else a.get("asset_format"),
+                        "raw_prompt": raw_prompt_flag,
+                        "dry_run": True,
+                    }
+                    preview_body = {k: v for k, v in payload.items() if k != "seed"}
+                    _enrich_asset_dry_run_preview(client, a["id"], preview_body, raw_prompt_flag, entry)
+                    results.append(entry)
                     continue
                 updated = client.generate_asset(a["id"], payload)
                 run = updated.get("current_image_run") or {}
@@ -427,18 +455,28 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 job_payload["seed"] = int(seed_arg)
 
             if args.dry_run:
-                jobs_out.append(
-                    {
-                        "asset_id": a["id"],
-                        "name": a["name"],
-                        "kind": a["kind"],
-                        "n": eff_n,
-                        "casting_purpose": eff_purpose,
-                        "raw_prompt": raw_prompt_flag,
-                        "pricing": pricing,
-                        "dry_run": True,
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "asset_id": a["id"],
+                    "name": a["name"],
+                    "kind": a["kind"],
+                    "n": eff_n,
+                    "casting_purpose": eff_purpose,
+                    "raw_prompt": raw_prompt_flag,
+                    "pricing": pricing,
+                    "dry_run": True,
+                }
+                preview_body: dict[str, Any] = {}
+                if turnaround_spec is not None:
+                    preview_body["turnaround_4view"] = turnaround_spec
+                    preview_body["model"] = args.model or "MiniMax-H3-Image"
+                elif args.model:
+                    preview_body["model"] = args.model
+                if prompt_arg is not None:
+                    preview_body["prompt_en"] = prompt_arg
+                if raw_prompt_flag:
+                    preview_body["raw_prompt"] = True
+                _enrich_asset_dry_run_preview(client, a["id"], preview_body, raw_prompt_flag, entry)
+                jobs_out.append(entry)
                 continue
 
             ledger.record_image_operation(
@@ -791,6 +829,10 @@ def cmd_image_job(args: argparse.Namespace) -> int:
 
 def cmd_shot_gen(args: argparse.Namespace) -> int:
     model, resolution = TIER_MAP[args.tier]
+    if getattr(args, "model", None):
+        model = str(args.model).strip()
+    if getattr(args, "resolution", None):
+        resolution = str(args.resolution).strip()
     raw_prompt_flag = bool(getattr(args, "raw_prompt", False))
     raw_prompt_text = common._resolve_prompt_arg(
         getattr(args, "prompt", None), getattr(args, "prompt_file", None)
@@ -826,32 +868,36 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     "Refusing blind resubmit (INV-05). Verify upstream first, then pass --force-reroll explicitly if safe."
                 )
 
-        # Draft-first gate for final/2k
-        if args.tier in ("final", "2k") and not args.force_skip_draft:
+        # Draft-first gate for full-precision MiniMax-H3 768P/2K (never blocks $0 --dry-run preview; turbo8 bypasses draft gate)
+        draft_gate_would_block = False
+        needs_draft_gate = model == "MiniMax-H3" and resolution in ("768P", "2K")
+        if needs_draft_gate and not args.force_skip_draft:
             has_draft = any(
                 r["shot_id"] == shot_id and r["status"] == "succeeded" and r.get("resolution") == "480P"
                 for r in (proj.get("runs") or [])
             )
             if not has_draft:
-                from studio_shared.pricing import estimate_video_cost
+                draft_gate_would_block = True
+                if not args.dry_run:
+                    from studio_shared.pricing import estimate_video_cost
 
-                draft_cost = estimate_video_cost(
-                    "MiniMax-H3-Turbo4",
-                    "480P",
-                    int(duration),
-                    len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
-                )
-                skip_cost = estimate_video_cost(
-                    model,
-                    resolution,
-                    int(duration),
-                    len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
-                )
-                raise LedgerError(
-                    f"Shot #{shot['shot_index']} has no succeeded 480P draft run yet. Choose one:\n"
-                    f"  1) Run `--tier draft` first (est. ~${draft_cost:.3f}, recommended)\n"
-                    f"  2) Pass `--tier {args.tier} --force-skip-draft` directly (est. ~${skip_cost:.3f})"
-                )
+                    draft_cost = estimate_video_cost(
+                        "MiniMax-H3-Turbo4",
+                        "480P",
+                        int(duration),
+                        len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
+                    )
+                    skip_cost = estimate_video_cost(
+                        model,
+                        resolution,
+                        int(duration),
+                        len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
+                    )
+                    raise LedgerError(
+                        f"Shot #{shot['shot_index']} has no succeeded 480P draft run yet. Choose one:\n"
+                        f"  1) Run `--tier draft` first (est. ~${draft_cost:.3f}, recommended)\n"
+                        f"  2) Pass `--tier {args.tier} --force-skip-draft` directly (est. ~${skip_cost:.3f})"
+                    )
 
         gen_payload: dict[str, Any] = {
             "model": model,
@@ -891,6 +937,8 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 )
             est_cost = fallback_cost
 
+        final_prompt_str = str(pf.get("final_prompt") or "")
+        final_prompt_sha256 = hashlib.sha256(final_prompt_str.encode("utf-8")).hexdigest()
         if args.dry_run:
             pf_warnings = pf.get("soft_warnings") or pf.get("warnings") or []
             prehold_cost = float(pf.get("prehold_cost_usd") or est_cost)
@@ -899,6 +947,13 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 if prehold_cost > float(est_cost) + 1e-6
                 else ""
             )
+            notes: list[str] = []
+            if draft_gate_would_block:
+                notes.append(
+                    f"Draft gate would block live submit without --force-skip-draft (or use --tier turbo8 / run --tier draft first)."
+                )
+            if raw_prompt_flag:
+                notes.append("Raw passthrough strips control chars and leading/trailing whitespace (including final newline).")
             common._emit(
                 {
                     "dry_run": True,
@@ -910,11 +965,20 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     "estimated_cost_usd": est_cost,
                     "prehold_cost_usd": prehold_cost,
                     "raw_prompt": raw_prompt_flag,
+                    "raw_prompt_mode": bool(pf.get("raw_prompt_mode")),
                     "prompt_source": pf.get("prompt_source"),
+                    "final_prompt": final_prompt_str,
+                    "final_prompt_sha256": final_prompt_sha256,
+                    "draft_gate_would_block": draft_gate_would_block,
                     "preflight_warnings": pf_warnings,
+                    **({"note": " ".join(notes)} if notes else {}),
                 },
                 as_json=args.json,
-                text=f"DRY RUN shot #{shot['shot_index']} ({shot_id}): {model} {resolution} {duration}s est=${est_cost:.4f}{prehold_note}",
+                text=(
+                    f"DRY RUN shot #{shot['shot_index']} ({shot_id}): {model} {resolution} {duration}s "
+                    f"est=${est_cost:.4f}{prehold_note} source={pf.get('prompt_source')} sha256={final_prompt_sha256[:12]}"
+                    + (f"\nNOTE: {' '.join(notes)}" if notes else "")
+                ),
             )
             return 0
 
@@ -1036,6 +1100,9 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             "active_run_id": active_run_id,
             "selected": selected,
             "newer_unselected_candidate": newer_unselected,
+            "prompt_source": pf.get("prompt_source"),
+            "raw_prompt_mode": bool(pf.get("raw_prompt_mode")),
+            "final_prompt_sha256": final_prompt_sha256,
             "run": {
                 "id": final_run["id"],
                 "status": final_run["status"],
@@ -1368,7 +1435,9 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sg = sub.add_parser("shot-gen", parents=[parent], help="Submit a shot generation with budget, depth, and idempotency guards.")
     sg.add_argument("project")
     sg.add_argument("--shot", required=True, help="Shot index (1-based) or shot_id")
-    sg.add_argument("--tier", choices=("draft", "final", "2k"), default="draft")
+    sg.add_argument("--tier", choices=("draft", "turbo8", "final", "2k"), default="draft")
+    sg.add_argument("--model", default=None, help="Explicit video model override (e.g. MiniMax-H3-Turbo8).")
+    sg.add_argument("--resolution", default=None, help="Explicit video resolution override (e.g. 480P, 768P, 2K).")
     sg.add_argument("--duration", type=int, default=None)
     sg.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
     sg.add_argument("--max-depth", type=int, default=3)

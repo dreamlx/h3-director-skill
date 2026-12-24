@@ -32,7 +32,16 @@ def cmd_inspect_shot(args: argparse.Namespace) -> int:
             raise StudioClientError(f"No succeeded run found for shot #{shot['shot_index']}.")
         video_path = common._ensure_cached_video(client, args, proj["id"], run)
 
-    out_png = Path(args.out) if args.out else (common._project_work_dir(args, proj["id"]) / "inspections" / f"shot_{shot['shot_index']:02d}_{run['id']}.png")
+    default_name = f"shot_{shot['shot_index']:02d}_{run['id']}.png"
+    if args.out:
+        raw_out = str(args.out)
+        cand = Path(raw_out)
+        if cand.is_dir() or raw_out.endswith(("/", "\\")):
+            out_png = cand / default_name
+        else:
+            out_png = cand
+    else:
+        out_png = common._project_work_dir(args, proj["id"]) / "inspections" / default_name
     sheet = build_contact_sheet(
         video_path,
         out_png,
