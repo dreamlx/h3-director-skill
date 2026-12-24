@@ -272,6 +272,28 @@ def format_pricing_note(pricing: dict[str, Any] | None) -> str:
     return f"est=unknown ({status})"
 
 
+def _resolve_prompt_arg(prompt: str | None, prompt_file: str | None) -> str | None:
+    """Resolve mutually exclusive --prompt vs --prompt-file (regular UTF-8 file, <=64 KiB)."""
+    if prompt is not None and prompt_file is not None:
+        raise StudioClientError("Cannot combine --prompt with --prompt-file.")
+    if prompt_file is None:
+        return prompt
+    path = Path(prompt_file)
+    if path.is_symlink() or not path.exists() or not path.is_file():
+        raise StudioClientError(
+            f"--prompt-file must point to an existing regular UTF-8 file: {prompt_file!r}"
+        )
+    data = path.read_bytes()
+    if len(data) > 65536:
+        raise StudioClientError(
+            f"--prompt-file exceeds 64 KiB limit ({len(data)} bytes): {prompt_file!r}"
+        )
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StudioClientError(f"--prompt-file must be valid UTF-8: {exc}") from exc
+
+
 def format_image_job_summary_lines(job: dict[str, Any]) -> list[str]:
     jid = job.get("job_id") or job.get("id") or "?"
     status = job.get("status") or "unknown"

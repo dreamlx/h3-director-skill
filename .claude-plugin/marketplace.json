@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Standalone evidence-driven MiniMax-H3 director CLI skill for ai4all Studio",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "license": "MIT"
   },
   "plugins": [
@@ -13,7 +13,7 @@
       "name": "h3-director",
       "source": "./skills/h3-director",
       "description": "Direct multi-shot MiniMax-H3 videos with offline blueprint auditing, 16-card framing catalog, two-stage QA, and declarative audio mixing.",
-      "version": "0.9.2",
+      "version": "0.9.3",
       "license": "MIT"
     }
   ]

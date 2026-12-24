@@ -420,6 +420,12 @@ def cmd_asset(args: argparse.Namespace) -> int:
             return 0
 
         if action == "edit":
+            resolved_prompt = common._resolve_prompt_arg(
+                getattr(args, "prompt", None), getattr(args, "prompt_file", None)
+            )
+            if not resolved_prompt or not resolved_prompt.strip():
+                raise StudioClientError("Provide a non-empty --prompt or --prompt-file for asset edit.")
+            raw_prompt_flag = bool(getattr(args, "raw_prompt", False))
             proj = client.get_project(args.project)
             target = common._find_asset(proj, args.asset)
             include_self = not bool(args.no_self)
@@ -451,7 +457,7 @@ def cmd_asset(args: argparse.Namespace) -> int:
             idem_key = f"cli-edit-{target['id']}-{uuid.uuid4().hex[:12]}"
             payload: dict[str, Any] = {
                 "idempotency_key": idem_key,
-                "prompt_en": args.prompt,
+                "prompt_en": resolved_prompt,
                 "n": int(args.n),
                 "expected_updated_at": float(target["updated_at"]),
                 "include_self_as_primary": include_self,
@@ -459,6 +465,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 "target_format": args.format,
                 "ratio": ratio_val,
             }
+            if raw_prompt_flag:
+                payload["raw_prompt"] = True
             if args.dry_run:
                 out = {
                     "dry_run": True,
@@ -1142,7 +1150,9 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v1/images/edits image edit job (supports multi-ref & --dry-run).")
     ast_ed.add_argument("project")
     ast_ed.add_argument("asset", help="Target asset ID or exact name.")
-    ast_ed.add_argument("--prompt", required=True, help="Edit instruction prompt (English recommended).")
+    ast_ed.add_argument("--prompt", default=None, help="Edit instruction prompt (mutually exclusive with --prompt-file).")
+    ast_ed.add_argument("--prompt-file", default=None, help="Read edit prompt from a UTF-8 file (mutually exclusive with --prompt).")
+    ast_ed.add_argument("--raw-prompt", action="store_true", help="Unix passthrough mode (allows up to 16,000 chars and preserves exact whitespace/newlines).")
     ast_ed.add_argument("--refs", default=None, help="Comma-separated reference asset IDs or exact names.")
     ast_ed.add_argument("--format", choices=("standard", "turnaround_4view"), default="standard")
     ast_ed.add_argument("--n", type=int, choices=(1, 2), default=1)

@@ -95,6 +95,11 @@ studio patch-shot PROJECT --shot 1 --audio-asset "" --video-asset-ids ""  # clea
 studio patch-shot PROJECT --shot 3 --framing cu --clear-override --expected-updated-at TS
 studio compile-preview PROJECT --shot 1 --json                       # final_prompt, applied_style_line, cost & routing_advice
 
+# Raw passthrough (advanced power users / A/B prompt research — skips Studio suffixes, no_text_clause & H3-IR wrapping while keeping safety/budget gates)
+studio assets-gen PROJECT --asset-id "男主" --raw-prompt --prompt-file poster.txt --dry-run
+studio asset edit PROJECT "男主" --raw-prompt --prompt-file poster_edit.txt --dry-run
+studio shot-gen PROJECT --shot 1 --tier final --raw-prompt --prompt-file raw_h3.txt --dry-run
+
 # 3. Draft-First Video, QA & Selection
 studio shot-gen PROJECT --shot 1 --tier draft --max-depth 3 --budget-usd 5.0 --wait
 studio inspect-shot PROJECT --shot 1                                 # deduplicated semantic contact sheet (Pillow labels if no drawtext)

@@ -191,10 +191,18 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
     has_asset = bool(args.asset)
     if has_shot == has_asset:
         raise StudioClientError("Provide exactly one of --shot or --asset.")
+    raw_prompt_flag = bool(getattr(args, "raw_prompt", False))
+    prompt_override = common._resolve_prompt_arg(
+        getattr(args, "prompt", None), getattr(args, "prompt_file", None)
+    )
 
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         if has_shot:
+            if prompt_override is not None and not raw_prompt_flag:
+                raise StudioClientError(
+                    "--prompt / --prompt-file on compile-preview --shot requires --raw-prompt."
+                )
             shot = common._find_shot(proj, str(args.shot))
             payload: dict[str, Any] = {
                 "model": args.model or "MiniMax-H3-Turbo4",
@@ -202,12 +210,18 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
                 "duration": args.duration if args.duration is not None else int(shot.get("duration") or 5),
                 "mode": args.mode or shot.get("mode") or "r2v",
             }
+            if raw_prompt_flag:
+                payload["raw_prompt"] = True
+                if prompt_override is not None:
+                    payload["raw_prompt_text"] = prompt_override
             pf = client.preflight_shot(shot["id"], payload)
             out = {
                 "target": "shot",
                 "shot_id": shot["id"],
                 "shot_index": shot["shot_index"],
                 "ok": pf.get("ok"),
+                "prompt_source": pf.get("prompt_source"),
+                "raw_prompt_mode": bool(pf.get("raw_prompt_mode")),
                 "hard_errors": pf.get("hard_errors") or [],
                 "soft_warnings": pf.get("soft_warnings") or [],
                 "estimated_cost_usd": pf.get("estimated_cost_usd"),
@@ -234,6 +248,10 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
         body: dict[str, Any] = {}
         if args.model:
             body["model"] = args.model
+        if raw_prompt_flag:
+            body["raw_prompt"] = True
+        if prompt_override is not None:
+            body["prompt_en"] = prompt_override
         if args.turnaround_json:
             body["turnaround_4view"] = common._load_json_object_file(
                 args.turnaround_json, "--turnaround-json"
@@ -246,6 +264,7 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
             "model": res.get("model"),
             "asset_format": res.get("asset_format"),
             "effective_ratio": res.get("effective_ratio"),
+            "raw_prompt_mode": bool(res.get("raw_prompt_mode")),
             "compiled_prompt": res.get("compiled_prompt") or "",
             "effective_params": res.get("effective_params") or {},
             "token_advisory": res.get("token_advisory"),
@@ -278,7 +297,10 @@ def cmd_revise_shot(args: argparse.Namespace) -> int:
 
 
 def cmd_assets_gen(args: argparse.Namespace) -> int:
-    prompt_arg = getattr(args, "prompt", None)
+    prompt_arg = common._resolve_prompt_arg(
+        getattr(args, "prompt", None), getattr(args, "prompt_file", None)
+    )
+    raw_prompt_flag = bool(getattr(args, "raw_prompt", False))
     seed_arg = getattr(args, "seed", None)
     turnaround_json_arg = getattr(args, "turnaround_json", None)
     n_arg = getattr(args, "n", None)
@@ -287,12 +309,12 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
     poll_sec = float(getattr(args, "poll_sec", 2.0))
     timeout_sec = float(getattr(args, "timeout_sec", 180.0))
 
-    if args.all and (turnaround_json_arg or prompt_arg is not None or seed_arg is not None):
-        raise StudioClientError("Cannot combine --all with --turnaround-json, --prompt, or --seed.")
-    if turnaround_json_arg and prompt_arg is not None:
-        raise StudioClientError("Cannot combine --turnaround-json with --prompt (turnaround compiles its own 4-view prompt).")
-    if (turnaround_json_arg or prompt_arg is not None) and not args.asset_id:
-        raise StudioClientError("--turnaround-json and --prompt require an explicit --asset-id.")
+    if args.all and (turnaround_json_arg or prompt_arg is not None or seed_arg is not None or raw_prompt_flag):
+        raise StudioClientError("Cannot combine --all with --turnaround-json, --prompt, --prompt-file, --raw-prompt, or --seed.")
+    if turnaround_json_arg and (prompt_arg is not None or raw_prompt_flag):
+        raise StudioClientError("Cannot combine --turnaround-json with --prompt/--prompt-file/--raw-prompt (turnaround compiles its own 4-view prompt).")
+    if (turnaround_json_arg or prompt_arg is not None or raw_prompt_flag) and not args.asset_id:
+        raise StudioClientError("--turnaround-json, --prompt, --prompt-file, and --raw-prompt require an explicit --asset-id.")
 
     turnaround_spec: dict[str, Any] | None = None
     if turnaround_json_arg:
@@ -334,6 +356,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                     payload["model"] = args.model
                 if prompt_arg is not None:
                     payload["prompt_en"] = prompt_arg
+                if raw_prompt_flag:
+                    payload["raw_prompt"] = True
                 if seed_arg is not None:
                     payload["seed"] = int(seed_arg)
                 if args.dry_run:
@@ -343,6 +367,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                             "name": a["name"],
                             "kind": a["kind"],
                             "asset_format": "turnaround_4view" if turnaround_spec is not None else a.get("asset_format"),
+                            "raw_prompt": raw_prompt_flag,
                             "dry_run": True,
                         }
                     )
@@ -396,6 +421,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 job_payload["model"] = args.model
             if prompt_arg is not None:
                 job_payload["prompt_en"] = prompt_arg
+            if raw_prompt_flag:
+                job_payload["raw_prompt"] = True
             if seed_arg is not None:
                 job_payload["seed"] = int(seed_arg)
 
@@ -407,6 +434,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                         "kind": a["kind"],
                         "n": eff_n,
                         "casting_purpose": eff_purpose,
+                        "raw_prompt": raw_prompt_flag,
                         "pricing": pricing,
                         "dry_run": True,
                     }
@@ -763,6 +791,14 @@ def cmd_image_job(args: argparse.Namespace) -> int:
 
 def cmd_shot_gen(args: argparse.Namespace) -> int:
     model, resolution = TIER_MAP[args.tier]
+    raw_prompt_flag = bool(getattr(args, "raw_prompt", False))
+    raw_prompt_text = common._resolve_prompt_arg(
+        getattr(args, "prompt", None), getattr(args, "prompt_file", None)
+    )
+    if raw_prompt_text is not None and not raw_prompt_flag:
+        raise StudioClientError(
+            "--prompt / --prompt-file on shot-gen requires --raw-prompt (or use patch-shot to update structured shot fields)."
+        )
     ledger = common.get_ledger(args)
     with common.make_client(args) as client:
         cfg = client.config()
@@ -825,6 +861,10 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         }
         if force_reroll:
             gen_payload["force_reroll"] = True
+        if raw_prompt_flag:
+            gen_payload["raw_prompt"] = True
+            if raw_prompt_text is not None:
+                gen_payload["raw_prompt_text"] = raw_prompt_text
         expected_shot_updated_at = getattr(args, "expected_updated_at", None)
         if expected_shot_updated_at is not None:
             if not math.isfinite(float(expected_shot_updated_at)):
@@ -869,6 +909,8 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     "duration": duration,
                     "estimated_cost_usd": est_cost,
                     "prehold_cost_usd": prehold_cost,
+                    "raw_prompt": raw_prompt_flag,
+                    "prompt_source": pf.get("prompt_source"),
                     "preflight_warnings": pf_warnings,
                 },
                 as_json=args.json,
@@ -883,6 +925,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 "resolution": resolution,
                 "duration": duration,
                 "mode": mode,
+                "raw_prompt": raw_prompt_flag,
                 "prompt": pf.get("final_prompt"),
             },
             sort_keys=True,
@@ -1270,6 +1313,9 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     cp.add_argument("--duration", type=int, default=None)
     cp.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
     cp.add_argument("--turnaround-json", default=None, help="Optional JSON file for turnaround_4view spec.")
+    cp.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: skip Studio suffixes, no_text_clause, legacy stripping, and H3-IR wrapping.")
+    cp.add_argument("--prompt", default=None, help="Optional inline prompt override (for --shot requires --raw-prompt).")
+    cp.add_argument("--prompt-file", default=None, help="Optional UTF-8 prompt file override (mutually exclusive with --prompt).")
 
     rs = sub.add_parser("revise-shot", parents=[parent], help="Optional cloud 27B single-shot rewrite from plain-language instruction.")
     rs.add_argument("project")
@@ -1283,6 +1329,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ag.add_argument("--asset-id", default=None, help="Target asset ID or exact name.")
     ag.add_argument("--model", default=None)
     ag.add_argument("--prompt", default=None, help="Override prompt_en for the target asset (requires --asset-id).")
+    ag.add_argument("--prompt-file", default=None, help="Read prompt_en from a UTF-8 file (mutually exclusive with --prompt; requires --asset-id).")
+    ag.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: skip style anchor, dialect suffix, no_text_clause, casting recipe, and legacy stripping (requires --asset-id).")
     ag.add_argument("--seed", type=int, default=None, help="Optional fixed seed (single/missing mode only).")
     ag.add_argument("--turnaround-json", default=None, help="JSON file for 16:9 4-view turnaround generation (requires --asset-id).")
     ag.add_argument("--n", type=int, choices=(1, 2, 4), default=None, help="Candidate count for async generate-jobs (1, 2, or 4; H3-Image only for n>1).")
@@ -1328,6 +1376,9 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sg.add_argument("--force-skip-draft", action="store_true")
     sg.add_argument("--force-reroll", action="store_true", help="Explicitly bypass unknown_submit guard after manual verification.")
     sg.add_argument("--expected-updated-at", type=float, default=None, help="CAS guard matching shot.updated_at.")
+    sg.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: send raw_prompt_text (or shot prompt_override_en) verbatim without H3-IR wrapping.")
+    sg.add_argument("--prompt", default=None, help="Inline raw video prompt text (requires --raw-prompt).")
+    sg.add_argument("--prompt-file", default=None, help="UTF-8 file containing raw video prompt text (requires --raw-prompt; mutually exclusive with --prompt).")
     sg.add_argument("--wait", action="store_true")
     sg.add_argument("--poll-sec", type=float, default=5.0)
     sg.add_argument("--timeout-sec", type=float, default=360.0)
