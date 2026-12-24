@@ -167,6 +167,30 @@ def cmd_lock_voice(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bgm_list(args: argparse.Namespace) -> int:
+    with common.make_client(args) as client:
+        data = client.list_builtin_bgm()
+    tracks = data.get("tracks") or []
+    lines = [f"Built-in free BGM catalog ({len(tracks)} track(s)):"]
+    for t in tracks:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("id") or "").strip()
+        title = str(t.get("title_zh") or tid).strip()
+        dur = t.get("duration_sec")
+        dur_str = f"{float(dur):.1f}s" if isinstance(dur, (int, float)) else "?"
+        mood = str(t.get("mood_zh") or "").strip()
+        lic = str(t.get("license") or "").strip()
+        tags = ",".join(str(x).strip() for x in (t.get("scene_tags") or []) if str(x).strip())
+        meta = " | ".join(part for part in (dur_str, mood, lic, tags) if part)
+        lines.append(f"  builtin:{tid}  {title} ({meta})")
+    if not tracks:
+        lines.append("  (no built-in tracks available)")
+    lines.append("Usage: studio export PROJECT --bgm builtin:<id> [--bgm-offset-sec S] [--bgm-volume-db DB]")
+    common._emit(data, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     bgm_offset_sec = float(getattr(args, "bgm_offset_sec", 0.0))
     if not math.isfinite(bgm_offset_sec) or bgm_offset_sec < 0.0 or bgm_offset_sec > 3600.0:
@@ -178,6 +202,15 @@ def cmd_export(args: argparse.Namespace) -> int:
     if audio_fade_ms < 0 or audio_fade_ms > 250:
         raise StudioClientError("--audio-fade-ms must be an integer between 0 and 250.")
     bgm_arg = getattr(args, "bgm", None)
+    builtin_bgm_id: str | None = None
+    if bgm_arg is not None:
+        bgm_str = str(bgm_arg).strip()
+        if bgm_str.startswith("builtin:"):
+            builtin_bgm_id = bgm_str[len("builtin:"):].strip()
+            if not builtin_bgm_id:
+                raise StudioClientError(
+                    "--bgm builtin:<id> requires a non-empty track ID (run 'studio bgm-list' to inspect tracks)."
+                )
     if bgm_offset_sec > 0.0 and not bgm_arg:
         raise StudioClientError("--bgm-offset-sec > 0 requires --bgm.")
     bgm_dips_raw = getattr(args, "bgm_dips_json", None)
@@ -221,12 +254,15 @@ def cmd_export(args: argparse.Namespace) -> int:
         elif protect_flag:
             export_payload["auto_protect_dialogue"] = True
         if bgm_arg:
-            bgm_path = Path(bgm_arg)
-            if bgm_path.is_file():
-                uploaded = client.upload_audio_asset(args.project, bgm_path, name=bgm_path.stem)
-                export_payload["bgm_asset_id"] = uploaded["id"]
+            if builtin_bgm_id is not None:
+                export_payload["builtin_bgm_id"] = builtin_bgm_id
             else:
-                export_payload["bgm_asset_id"] = str(bgm_arg).strip()
+                bgm_path = Path(bgm_arg)
+                if bgm_path.is_file():
+                    uploaded = client.upload_audio_asset(args.project, bgm_path, name=bgm_path.stem)
+                    export_payload["bgm_asset_id"] = uploaded["id"]
+                else:
+                    export_payload["bgm_asset_id"] = str(bgm_arg).strip()
             if bgm_offset_sec > 0.0:
                 export_payload["bgm_offset_sec"] = bgm_offset_sec
             if bgm_dips_list:
@@ -247,6 +283,10 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}
     res_map: dict[str, list[int]] = {}
+    draft_upgrade_shots: list[int] = []
+    draft_upgrade_est_usd = 0.0
+    from studio_shared.pricing import estimate_video_cost
+
     for s in proj.get("shots") or []:
         if not s.get("included", True):
             continue
@@ -254,6 +294,30 @@ def cmd_export(args: argparse.Namespace) -> int:
         if ar and ar.get("status") == "succeeded" and ar.get("resolution"):
             res_key = str(ar["resolution"]).upper()
             res_map.setdefault(res_key, []).append(int(s["shot_index"]))
+            if res_key == "480P":
+                draft_upgrade_shots.append(int(s["shot_index"]))
+                img_cnt = (
+                    len(s.get("asset_ids") or [])
+                    if str(ar.get("mode") or s.get("mode") or "") == "r2v"
+                    else (1 if str(ar.get("mode") or s.get("mode") or "") == "i2v" else 0)
+                )
+                draft_upgrade_est_usd += float(
+                    estimate_video_cost(
+                        "MiniMax-H3",
+                        "768P",
+                        int(ar.get("duration") or s.get("duration") or 5),
+                        img_cnt,
+                    )
+                )
+    draft_upgrade_hint = (
+        {
+            "draft_shot_indices": sorted(draft_upgrade_shots),
+            "target_resolution": "768P",
+            "estimated_total_usd": round(draft_upgrade_est_usd, 4),
+        }
+        if draft_upgrade_shots
+        else None
+    )
     resolution_warnings: list[str] = []
     if len(res_map) > 1:
         detail = ", ".join(f"{k}=shots {sorted(v)}" for k, v in sorted(res_map.items()))
@@ -273,6 +337,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         "out_mp4": str(out_mp4),
         "clips_manifest": exp.get("clips_manifest") or [],
         "resolution_warnings": resolution_warnings,
+        "draft_upgrade_hint": draft_upgrade_hint,
         "audio_warnings": exp.get("audio_warnings") or [],
         "audio_post": exp.get("audio_post") or {},
         "effective_dialogue_protection_mode": exp.get("effective_dialogue_protection_mode"),
@@ -305,6 +370,11 @@ def cmd_export(args: argparse.Namespace) -> int:
     ]
     for rw in resolution_warnings:
         lines.append(f"WARN: {rw}")
+    if draft_upgrade_hint:
+        lines.append(
+            f"TIP: Draft 480P shot(s) {draft_upgrade_hint['draft_shot_indices']} can be upgraded to 768P "
+            f"(est. ~${draft_upgrade_hint['estimated_total_usd']:.3f} total)."
+        )
     dp_summary = result.get("dialogue_post_summary")
     if isinstance(dp_summary, dict) and int(dp_summary.get("total_dialogue_clips") or 0) > 0:
         total_dlg = int(dp_summary["total_dialogue_clips"])
@@ -366,6 +436,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
         help="Bind extracted voice ref strictly to included r2v shots whose dialogue_speaker equals this name (falls back to explicit 'name:'/'name：' dialogue_text prefix only when dialogue_speaker is empty; never binds by asset_ids).",
     )
 
+    sub.add_parser(
+        "bgm-list",
+        parents=[parent],
+        help="$0 list free CC0/PD built-in BGM tracks usable via export --bgm builtin:<id>.",
+    )
+
     ex = sub.add_parser("export", parents=[parent], help="Export reel MP4, optional UTF-8 SRT, and optional CJK subtitle burn-in.")
     ex.add_argument("project")
     ex.add_argument("--draft", action="store_true")
@@ -374,7 +450,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ex.add_argument("--soft-subtitles", action="store_true", help="Mux UTF-8 SRT as MP4 mov_text soft subtitles (zero FFmpeg filter dependency).")
     ex.add_argument("--burn-subtitles", action="store_true")
     ex.add_argument("--font", default=None)
-    ex.add_argument("--bgm", default=None, help="Local audio file (auto-uploaded as bgm_audio) or existing bgm_audio asset ID.")
+    ex.add_argument(
+        "--bgm",
+        default=None,
+        help="Local audio file (auto-uploaded as bgm_audio), existing bgm_audio asset ID, or built-in track 'builtin:<id>' (see 'studio bgm-list').",
+    )
     ex.add_argument("--bgm-volume-db", type=float, default=-16.0, help="Project BGM mix gain in dB (default: -16.0).")
     ex.add_argument("--bgm-offset-sec", type=float, default=0.0, help="Loop-safe BGM start offset in seconds (0..3600, requires --bgm).")
     ex.add_argument("--bgm-dips-json", default=None, help="JSON file or inline array of BGM dip cues (max 16, requires --bgm).")

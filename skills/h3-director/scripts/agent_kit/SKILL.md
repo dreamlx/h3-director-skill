@@ -5,6 +5,15 @@ description: Evidence-driven Director CLI workflow for authoring, auditing, gene
 
 # ai4all-studio Director Skill
 
+## First-Run Onboarding (Zero-Context User)
+
+Follow these 4 steps whenever a new user starts from scratch:
+
+1. **Environment & invocation**: Create `.venv` and install `requirements.txt` (`PyYAML`, `httpx`, `Pillow`) if missing. In non-interactive agent subshells (Codex / Claude Code), `alias` does **not** persist across commands—invoke `.venv/bin/python <path-to-cli> ...` directly.
+2. **Doctor & API key**: Run `doctor --json` (standalone `scripts/h3_director.py` defaults `STUDIO_BASE_URL` to `https://studio.ai4all.me`). If `has_studio_api_key` is `false`, ask the user to grab a key from `https://h3.ai4all.me` and export `STUDIO_API_KEY` (never accept keys as CLI flags). Missing local FFmpeg only limits contact sheets, `mix-audio`, and hard burn-in—cloud generation and cloud MP4 export with `mov_text` soft subtitles still work.
+3. **3 plain-language questions before spending money**: (a) story/clip idea & rough length, (b) aspect ratio (`9:16` vertical or `16:9` horizontal), and (c) USD budget cap (reference: single 5s clip `~$0.13–$0.46`; 3-shot draft reel `~$1.5–$2.5`). Also note that if they already have reference photos or their own music file, they can share those paths.
+4. **Preview & receipt**: After `export`, open the MP4 locally (`open film.mp4` on macOS) and report actual spend from `studio billing --since $T0`.
+
 ## Setup & Zero-Cost Offline Path
 
 Install dependencies in a clean virtualenv (Python 3.11+):
@@ -14,7 +23,9 @@ uv venv && uv pip install -r requirements.txt
 # or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
-Offline commands require **no `STUDIO_API_KEY`, no network, and $0** (in standalone skill installs, paths below are relative to `skills/h3-director/`; from the skill repo root, prefix `skills/h3-director/`):
+Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Path convention:
+- From this repository root (`ai4all-studio/`): run commands as shown below (`agent_kit/...`).
+- In standalone `h3-director-skill` installs: from the skill repo root use `skills/h3-director/scripts/h3_director.py` and `skills/h3-director/templates/hk_noir_60s.yaml` (matches `README.md`); inside `skills/h3-director/` omit the `skills/h3-director/` prefix.
 
 ```bash
 python3 agent_kit/studio_cli.py audit-plan agent_kit/templates/hk_noir_60s.yaml --offline
@@ -25,9 +36,9 @@ python3 agent_kit/studio_cli.py lexicon "压抑 难过" --category urban_subtext
 For authenticated server commands, pass credentials via environment variables only (never on the CLI):
 
 ```bash
-export STUDIO_BASE_URL="https://studio.ai4all.me"   # or http://127.0.0.1:8090
+export STUDIO_BASE_URL="https://studio.ai4all.me"   # default in standalone h3_director.py; monorepo defaults to http://127.0.0.1:8090
 export STUDIO_API_KEY="sk-..."
-alias studio="python3 agent_kit/studio_cli.py"
+alias studio="python3 agent_kit/studio_cli.py"     # interactive shells only; agent subshells should call .venv/bin/python directly
 ```
 
 ## Dual-Brain Capability Routing
@@ -55,8 +66,11 @@ Pause at these 3 checkpoints unless the user explicitly authorizes autonomous en
 # 0. Diagnostics, Billing Baseline & Blueprint ($0)
 studio doctor --json
 studio billing --json                                                # record latest_created_at as T0
-studio audit-plan blueprint.yaml --offline --target-sec 0                # default 0 disables 60s check; pass --target-sec 60 for 60s target
-studio import-plan new blueprint.yaml --style hk_cinema_noir --ratio 16:9
+# Option A (local YAML, recommended for multimodal agents):
+studio audit-plan blueprint.yaml --offline --target-sec 0            # default 0 disables 60s check; pass --target-sec 60 for 60s target
+studio import-plan new blueprint.yaml --style hk_cinema_noir --ratio 16:9 # or --style none for zero appended style phrase
+# Option B (fast server-assisted storyboard from plain story text):
+# studio plan new --story "A detective waits at a neon diner..." --ratio 9:16 --wait
 # Tip: to populate empty placeholder assets created by import-plan with local images (without duplicating assets or re-binding), use:
 # studio asset replace-image PROJECT ASSET IMAGE_PATH
 
@@ -70,22 +84,26 @@ studio asset crop PROJECT "男主" --mode ratio_center --ratio 9:16    # $0 loca
 studio asset edit PROJECT "男主" --prompt "dark trench coat" --refs "风衣参考" --n 1 --dry-run
 studio compose-keyframe PROJECT --shot 1 --slot first_frame --n 1 --dry-run
 
-# 2. $0 Surgical Patch, Reuse Existing Frame, & Preflight Routing
+# 2. $0 Surgical Patch, 1-Ref r2v Camera-Motion Recipe, & Preflight Routing
+# r2v accepts 1..9 ready refs: prefer 1-ref r2v for push-in/dolly/orbit/OTS camera moves (avoids i2v ghosting/tearing);
+# reserve i2v for fixed-camera acting or exact tail-frame continuation.
+studio patch-shot PROJECT --shot 1 --assets "剧照" --mode r2v        # 1-ref r2v for moving camera
 studio patch-shot PROJECT --shot 1 --first-frame "剧照" --mode i2v   # $0 reuse existing image as first_frame
 studio patch-shot PROJECT --shot 1 --audio-asset "" --video-asset-ids ""  # clear mutex before i2v
 studio patch-shot PROJECT --shot 3 --framing cu --clear-override --expected-updated-at TS
-studio compile-preview PROJECT --shot 1 --json                       # final_prompt, cost & routing_advice
+studio compile-preview PROJECT --shot 1 --json                       # final_prompt, applied_style_line, cost & routing_advice
 
 # 3. Draft-First Video, QA & Selection
 studio shot-gen PROJECT --shot 1 --tier draft --max-depth 3 --budget-usd 5.0 --wait
-studio inspect-shot PROJECT --shot 1                                 # 5-panel contact sheet
+studio inspect-shot PROJECT --shot 1                                 # deduplicated semantic contact sheet (Pillow labels if no drawtext)
+studio inspect-shot PROJECT --shot 1 --dense 0.5                     # dense 0.5s grid (up to 24 frames) to locate artifact onset
 studio qa-shot PROJECT --shot 1 --write-tags --json                  # 2-stage QA + persist failure_tags
 studio select-run PROJECT --shot 1 --run RUN_ID
 studio trim PROJECT --shot 1 --start 0.5 --end 4.5                   # does NOT increment depth
-studio lock-voice PROJECT --shot 2 --speaker "阿耀"                  # strict dialogue_speaker match
+studio lock-voice PROJECT --shot 2 --speaker "阿耀"                  # strict dialogue_speaker match (requires r2v)
 
 # 4. Export (picture-locked L-cut dialogue protection) & Real Billing Reconciliation
-studio export PROJECT --dialogue-protection lock_picture_lcut --srt film.srt  # mov_text softsubs embedded by default (--no-soft-subtitles to disable)
+studio export PROJECT --dialogue-protection lock_picture_lcut --srt film.srt --json  # 0ms SRT == mov_text; includes draft_upgrade_hint
 studio billing --since $T0 --json                                    # strictly after T0; type=2 USD (never share --raw output: includes username)
 ```
 
@@ -96,10 +114,11 @@ studio billing --since $T0 --json                                    # strictly 
 3. **Budget & depth discipline**: Local SQLite ledger tracks CLI-managed estimates (`--budget-usd` on `shot-gen` / `assets-gen` / `asset edit` / `compose-keyframe` enforces a **cumulative project-level** video+image cap, not per-command). Retry `max_depth` is tracked separately for `draft` vs `upgrade` (`final`/`2k`). Reconcile actual gateway spend via `T0` → `studio billing --since $T0` (avoid sharing `--raw` externally).
 4. **Explicit selection & downstream invalidation**: New runs may not overwrite an existing succeeded `active_run_id`. Always verify with `studio status` and call `select-run`. After changing shot N (`select-run` / `trim` / `skip`), re-run `continue-frame` on downstream `i2v` shots referencing shot N's tail.
 5. **Voice-lock & `i2v` mutex**: `lock-voice` defaults to `apply_to_other_shots=false`. With `--speaker <name>`, matching checks `dialogue_speaker` strictly (never binds blindly by `asset_ids`). Switching to `i2v` requires clearing bound voice/video references (`--audio-asset "" --video-asset-ids ""`).
-6. **Zero-leak & clean exports**: Never pass plaintext API keys in CLI arguments or logs. Leave `music_en: ""` during H3 video generation (pure diegetic audio) and use project-level `--bgm` with `--dialogue-protection lock_picture_lcut` at export.
+6. **Zero-leak, music & clean exports**: Never pass plaintext API keys in CLI arguments or logs. For a **single-shot clip (`<= 15s`)**, H3 native `music_en` is sufficient; for **multi-shot reels**, leave `music_en: ""` (avoid cross-cut music jumps) and attach project-level BGM (`studio bgm-list` -> `--bgm builtin:<id>`, or user's local audio file) with `--dialogue-protection lock_picture_lcut`.
 
 ## References (Load On Demand)
 
-- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 38 CLI commands (incl. `studio continuity`, `create-sequel`, `plan --planner-tier`, `shot add|delete|reorder`, `asset derive-portrait`, `studio quota`, `doctor --require-auth`, async `export-jobs`)
+- [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 39 CLI commands (incl. `bgm-list`, `studio continuity`, `create-sequel`, `plan --planner-tier`, `shot add|delete|reorder`, `asset derive-portrait`, `studio quota`, `doctor --require-auth`, async `export-jobs`)
+- [POST_PRODUCTION.md](references/POST_PRODUCTION.md) — 3-tier music strategy, cloud vs local editing boundary, minimal `audio_cue.yaml`, and native `ffmpeg` recipes
 - [BLUEPRINT_SCHEMA.md](references/BLUEPRINT_SCHEMA.md) — YAML/JSON blueprint schema and field typos
 - [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) — Model limits, H3-IR guardrails, and QA recovery recipes

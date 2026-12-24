@@ -21,6 +21,9 @@ from . import common
 
 
 def cmd_inspect_shot(args: argparse.Namespace) -> int:
+    dense_interval = getattr(args, "dense", None)
+    if dense_interval is not None and dense_interval <= 0:
+        raise StudioClientError("--dense interval must be > 0 (e.g. --dense 0.5).")
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         shot = common._find_shot(proj, args.shot)
@@ -35,6 +38,7 @@ def cmd_inspect_shot(args: argparse.Namespace) -> int:
         out_png,
         trim_start=float(shot.get("trim_start_sec") or 0.0),
         trim_end=shot.get("trim_end_sec"),
+        dense_interval_sec=dense_interval,
     )
     out = {
         "project_id": proj["id"],
@@ -291,6 +295,14 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ins.add_argument("--shot", required=True)
     ins.add_argument("--run", default=None)
     ins.add_argument("--out", default=None)
+    ins.add_argument(
+        "--dense",
+        nargs="?",
+        const=0.5,
+        type=float,
+        default=None,
+        help="Sample dense timestamped grid every N seconds (default 0.5s when flag passed without value).",
+    )
 
     inr = sub.add_parser("inspect-reel", parents=[parent], help="Build adjacent seam comparison PNGs and report missing breaks.")
     inr.add_argument("project")

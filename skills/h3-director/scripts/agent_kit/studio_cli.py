@@ -34,6 +34,7 @@ from agent_kit.cli.common import (  # noqa: F401
 )
 from agent_kit.cli.export_audio import (  # noqa: F401
     _resolve_lock_voice_targets,
+    cmd_bgm_list,
     cmd_export,
     cmd_lock_voice,
     cmd_mix_audio,
@@ -139,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         "set-included": lambda a: cmd_set_included(a, a.value == "true"),
         "skip": lambda a: cmd_set_included(a, False),
         "include": lambda a: cmd_set_included(a, True),
+        "bgm-list": cmd_bgm_list,
         "export": cmd_export,
     }
     try:

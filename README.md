@@ -2,7 +2,7 @@
 
 Standalone, evidence-driven Agent Skill CLI for directing multi-shot MiniMax-H3 videos on [ai4all Studio](https://studio.ai4all.me) (`https://h3.ai4all.me`).
 
-> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.8.0`
+> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.9.0`
 
 ---
 
@@ -41,19 +41,20 @@ ln -sfn "$PWD/h3-director-skill/skills/h3-director" ~/.gemini/skills/h3-director
 ## Quick Start
 
 ```bash
-export STUDIO_BASE_URL="https://studio.ai4all.me"
+# Optional: standalone entrypoint defaults STUDIO_BASE_URL to https://studio.ai4all.me
 export STUDIO_API_KEY="sk-..."   # Never pass plaintext keys on the command line
 
-alias studio="python3 skills/h3-director/scripts/h3_director.py"
+# Recommended for non-interactive agent shells (Codex / Claude Code):
+# shell aliases do not persist across subshell calls; invoke the venv Python directly.
+.venv/bin/python skills/h3-director/scripts/h3_director.py --help
 
 # $0 offline checks (no API calls required)
-studio --help
-studio lexicon "压抑 难过" --json
-studio framing-catalog --json
-studio audit-plan skills/h3-director/templates/hk_noir_60s.yaml --offline --json
+.venv/bin/python skills/h3-director/scripts/h3_director.py lexicon "压抑 难过" --json
+.venv/bin/python skills/h3-director/scripts/h3_director.py framing-catalog --json
+.venv/bin/python skills/h3-director/scripts/h3_director.py audit-plan skills/h3-director/templates/hk_noir_60s.yaml --offline --json
 
 # Connectivity & capability check
-studio doctor --json
+.venv/bin/python skills/h3-director/scripts/h3_director.py doctor --json
 ```
 
 ## Safety & Cost Principles
@@ -69,4 +70,4 @@ See [`skills/h3-director/SKILL.md`](skills/h3-director/SKILL.md) for the full co
 
 ## 中文速览
 
-这是一个独立的 MIT 许可 Agent Skill，让你的本地 Claude Code / Codex / Hermes / Antigravity 直接通过命令行编排 `https://studio.ai4all.me` 的分镜审计、机位词典、四视图定妆、参考视频、两阶段质检、离线声明式混音（`mix-audio`）与成片导出。仅依赖 Python 3.10+、`PyYAML` 与 `httpx`，零 FastAPI/后端依赖。
+这是一个独立的 MIT 许可 Agent Skill，让你的本地 Claude Code / Codex / Hermes / Antigravity 直接通过命令行编排 `https://studio.ai4all.me` 的分镜审计、机位词典、四视图定妆、参考视频、两阶段质检、内置免费 BGM、离线声明式混音（`mix-audio`）与成片导出。仅依赖 Python 3.10+、`PyYAML`、`httpx` 与 `Pillow`，零 FastAPI/后端依赖。

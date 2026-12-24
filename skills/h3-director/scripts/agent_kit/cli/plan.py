@@ -86,7 +86,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "warnings": [],
     }
     if not ff["ffmpeg"] or not ff["ffprobe"]:
-        result["warnings"].append("ffmpeg/ffprobe missing on PATH; inspection and export burn-in will fail.")
+        result["warnings"].append(
+            "ffmpeg/ffprobe missing on PATH. Cloud video generation and cloud MP4 export with mov_text soft subtitles "
+            "still work without local FFmpeg. For contact sheets (inspect-shot), local audio mixing (mix-audio), or hard "
+            "subtitle burn-in on macOS, install 'brew install ffmpeg-full' (or 'brew install ffmpeg' plus Pillow)."
+        )
     if not ff["filters"].get("subtitles"):
         result["warnings"].append(
             "FFmpeg 'subtitles' filter (libass) unavailable; SRT export and --soft-subtitles work, "

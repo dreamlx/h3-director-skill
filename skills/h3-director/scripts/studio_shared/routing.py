@@ -1,11 +1,30 @@
 """Deterministic, side-effect-free shot routing advice for v0.6.0 (FL2VA vs Ref2VA)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 FirstFrameState = Literal["absent", "missing", "unknown_ratio", "matched", "drifted"]
 RoutingMode = Literal["r2v", "i2v", "t2v"]
 RoutingConfidence = Literal["strong", "suggested", "neutral"]
+
+_CAMERA_MOTION_RE = re.compile(
+    r"(?:"
+    r"\b(?:push(?:es|ing)?[\s-]?in|pull(?:s|ing)?[\s-]?(?:back|out)|dolly(?:ing)?|"
+    r"zoom(?:s|ing)?[\s-]?(?:in|out)|orbit(?:s|ing)?|arc(?:s|ing)?\s+around|"
+    r"tracking\s+shot|pan(?:s|ning)?\s+(?:across|left|right|around)|"
+    r"over[- ]the[- ]shoulder\s+reveal|crane\s+(?:up|down|shot)|steadicam\s+follow)\b"
+    r"|推进|拉远|后退|环绕|横移|越肩|跟拍|摇镜|推镜头|拉镜头"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_significant_camera_motion(text: str) -> bool:
+    """Detect obvious camera movement where FL2VA first-frame locking risks ghosting (S3.4)."""
+    if not text:
+        return False
+    return bool(_CAMERA_MOTION_RE.search(text))
 
 
 def compute_shot_routing_advice(
@@ -17,6 +36,9 @@ def compute_shot_routing_advice(
     has_audio_ref: bool,
     has_ref_video: bool,
     first_frame_kind: str | None = None,
+    has_camera_motion: bool = False,
+    camera_text: str = "",
+    action_text: str = "",
 ) -> dict[str, Any]:
     """Return JSON-serializable routing advice without mutating shot state."""
     mode = str(current_mode or "r2v").strip().lower()
@@ -56,8 +78,19 @@ def compute_shot_routing_advice(
             "blocked_switch_reasons": [],
         }
 
-    # Priority 2: Matched-aspect first frame prefers i2v (FL2VA).
+    # Priority 2: Matched-aspect first frame prefers i2v (FL2VA),
+    # EXCEPT when obvious camera motion is detected (S3.4: 12/12 ghosting on i2v vs 0/12 on 1-ref r2v).
     if first_frame_state == "matched":
+        combined_motion_text = f"{camera_text}\n{action_text}".strip()
+        if has_camera_motion or detect_significant_camera_motion(combined_motion_text):
+            return {
+                "recommended_mode": "r2v",
+                "confidence": "suggested",
+                "reason_code": "camera_motion_prefers_r2v",
+                "reason_zh": "检测到明显摄影机运动，首帧锁死 (i2v) 易出现重影或空间撕裂；实测建议改用单图参考 (r2v) 以获得干净运镜（开场构图自由度略高于首帧锁定）。",
+                "has_conflict_with_current": mode != "r2v",
+                "blocked_switch_reasons": [],
+            }
         return {
             "recommended_mode": "i2v",
             "confidence": "suggested",

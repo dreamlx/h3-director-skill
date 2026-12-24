@@ -205,6 +205,45 @@ def probe_media(path: Path, *, require_duration: bool = True) -> dict[str, Any]:
     }
 
 
+def _stamp_label_pillow(img_path: Path, label: str) -> bool:
+    """Fallback label burner using Pillow when FFmpeg drawtext is unavailable."""
+    safe = _CTRL_RE.sub("", str(label or "")).strip()
+    if not safe or not img_path.is_file():
+        return False
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return False
+    try:
+        with Image.open(img_path) as im:
+            rgba = im.convert("RGBA")
+            overlay = Image.new("RGBA", rgba.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            font_path = find_cjk_font()
+            font: Any
+            try:
+                font = ImageFont.truetype(str(font_path), 16) if font_path else ImageFont.load_default()
+            except Exception:
+                font = ImageFont.load_default()
+            bbox = draw.textbbox((0, 0), safe, font=font)
+            tw = max(1, bbox[2] - bbox[0])
+            th = max(1, bbox[3] - bbox[1])
+            pad_x, pad_y = 6, 4
+            draw.rectangle(
+                (6, 6, 6 + tw + pad_x * 2, 6 + th + pad_y * 2),
+                fill=(0, 0, 0, 175),
+            )
+            draw.text((6 + pad_x, 6 + pad_y - bbox[1]), safe, fill=(255, 255, 255, 255), font=font)
+            composed = Image.alpha_composite(rgba, overlay)
+            if img_path.suffix.lower() in (".jpg", ".jpeg"):
+                composed.convert("RGB").save(img_path, quality=92)
+            else:
+                composed.save(img_path)
+        return True
+    except Exception:
+        return False
+
+
 def _extract_scaled_frame(
     video_path: Path,
     timestamp: float,
@@ -256,12 +295,14 @@ def _extract_scaled_frame(
                 out_png,
                 box_w=box_w,
                 box_h=box_h,
-                label="",
+                label=label,
                 use_drawtext=False,
                 ffmpeg_bin=resolved_ffmpeg,
             )
             return
         raise RuntimeError(f"Failed to extract frame at {timestamp:.3f}s: {(proc.stderr or '').strip()[:300]}")
+    if label and not use_drawtext:
+        _stamp_label_pillow(out_png, label)
 
 
 def build_contact_sheet(
@@ -271,10 +312,12 @@ def build_contact_sheet(
     trim_start: float = 0.0,
     trim_end: float | None = None,
     box_size: int = 360,
+    dense_interval_sec: float | None = None,
 ) -> dict[str, Any]:
     """
-    Build a 5-panel semantic Contact Sheet:
-    [raw_head, cut_head, cut_mid, cut_tail, raw_tail]
+    Build a 5-panel semantic Contact Sheet ([raw_head, cut_head, cut_mid, cut_tail, raw_tail],
+    merging duplicate rounded timestamps), or a dense multi-row timestamped grid when
+    dense_interval_sec is provided.
     """
     meta = probe_media(video_path)
     dur = float(meta["duration"])
@@ -285,15 +328,42 @@ def build_contact_sheet(
     cut_tail = max(eff_start, min(safe_tail, eff_end - 0.05))
     cut_mid = (eff_start + cut_tail) / 2.0
 
-    panels = [
-        ("raw_head", min(0.05, safe_tail)),
-        ("cut_head", eff_start),
-        ("cut_mid", cut_mid),
-        ("cut_tail", cut_tail),
-        ("raw_tail", safe_tail),
-    ]
-    rounded_ts = [round(t, 3) for _, t in panels]
-    duplicated = len(set(rounded_ts)) < len(rounded_ts)
+    duplicated = False
+    if dense_interval_sec is not None:
+        raw_interval = float(dense_interval_sec)
+        if raw_interval <= 0:
+            raise ValueError("--dense interval must be a positive number > 0.")
+        step = max(0.2, min(2.0, raw_interval))
+        raw_samples: list[tuple[str, float]] = []
+        t = eff_start
+        while t <= cut_tail + 1e-6 and len(raw_samples) < 24:
+            raw_samples.append((f"{t:.2f}s", min(t, safe_tail)))
+            t += step
+        if not raw_samples or abs(raw_samples[-1][1] - cut_tail) > 0.05 and len(raw_samples) < 24:
+            raw_samples.append((f"{cut_tail:.2f}s", cut_tail))
+        panels = raw_samples
+    else:
+        raw_panels = [
+            ("raw_head", min(0.05, safe_tail)),
+            ("cut_head", eff_start),
+            ("cut_mid", cut_mid),
+            ("cut_tail", cut_tail),
+            ("raw_tail", safe_tail),
+        ]
+        # Merge duplicate timestamps so identical frames aren't repeated side-by-side
+        merged: list[tuple[str, float]] = []
+        seen_idx: dict[float, int] = {}
+        for name, ts in raw_panels:
+            key = round(ts, 3)
+            if key in seen_idx:
+                duplicated = True
+                idx_existing = seen_idx[key]
+                prev_name, prev_ts = merged[idx_existing]
+                merged[idx_existing] = (f"{prev_name}+{name}", prev_ts)
+            else:
+                seen_idx[key] = len(merged)
+                merged.append((name, ts))
+        panels = merged
 
     caps = check_ffmpeg_capabilities()
     ffmpeg_bin = caps.get("ffmpeg_path")
@@ -308,23 +378,46 @@ def build_contact_sheet(
         frame_files: list[Path] = []
         for idx, (name, ts) in enumerate(panels):
             fp = tmp_dir / f"p{idx}.png"
+            lbl = name if dense_interval_sec is not None else f"{name} {ts:.2f}s"
             _extract_scaled_frame(
                 video_path,
                 ts,
                 fp,
                 box_w=box_size,
                 box_h=box_size,
-                label=f"{name} {ts:.2f}s",
+                label=lbl,
                 use_drawtext=use_dt,
                 ffmpeg_bin=ffmpeg_bin,
             )
             frame_files.append(fp)
 
-        cmd = [ffmpeg_bin, "-y", "-v", "error"]
-        for fp in frame_files:
-            cmd.extend(["-i", str(fp)])
-        cmd.extend(["-filter_complex", "hstack=inputs=5", str(tmp_out)])
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if dense_interval_sec is not None and len(frame_files) > 4:
+            cols = 4
+            rows = (len(frame_files) + cols - 1) // cols
+            cmd = [ffmpeg_bin, "-y", "-v", "error"]
+            for fp in frame_files:
+                cmd.extend(["-i", str(fp)])
+            chains: list[str] = []
+            row_tags: list[str] = []
+            for r in range(rows):
+                chunk = [f"[{i}:v]" for i in range(r * cols, min(len(frame_files), (r + 1) * cols))]
+                while len(chunk) < cols:
+                    pad_tag = f"[pad_{r}_{len(chunk)}]"
+                    chains.append(f"color=c=0x16161a:s={box_size}x{box_size}:d=1{pad_tag}")
+                    chunk.append(pad_tag)
+                rtag = f"[r{r}]"
+                chains.append(f"{''.join(chunk)}hstack=inputs={cols}{rtag}")
+                row_tags.append(rtag)
+            chains.append(f"{''.join(row_tags)}vstack=inputs={rows}[outv]")
+            cmd.extend(["-filter_complex", ";".join(chains), "-map", "[outv]", "-frames:v", "1", str(tmp_out)])
+        elif len(frame_files) == 1:
+            cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", str(frame_files[0]), str(tmp_out)]
+        else:
+            cmd = [ffmpeg_bin, "-y", "-v", "error"]
+            for fp in frame_files:
+                cmd.extend(["-i", str(fp)])
+            cmd.extend(["-filter_complex", f"hstack=inputs={len(frame_files)}", str(tmp_out)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
             tmp_out.unlink(missing_ok=True)
             raise RuntimeError(f"Failed to stitch contact sheet: {(proc.stderr or '').strip()[:300]}")
@@ -336,6 +429,7 @@ def build_contact_sheet(
         "panels": [{"name": n, "timestamp_sec": round(t, 3)} for n, t in panels],
         "duplicated_panels": duplicated,
         "drawtext_enabled": use_dt,
+        "dense_interval_sec": dense_interval_sec,
     }
 
 
@@ -488,8 +582,9 @@ def generate_srt(
             and not isinstance(r_end, bool)
             and r_end > r_start
         ):
-            cue_start = max(0, r_start - 80)
-            cue_end = r_end + 80
+            # Exact 0ms alignment with studio_shared.audio_post.build_srt_from_manifest (mov_text)
+            cue_start = max(0, r_start)
+            cue_end = r_end
             candidates.append(
                 {
                     "cue_start": cue_start,
@@ -508,8 +603,9 @@ def generate_srt(
             and sp_end > start_ms
             and sp_start < end_ms
         ):
-            cue_start = max(start_ms, min(end_ms, sp_start - 80))
-            cue_end = max(start_ms, min(end_ms, sp_end + 80))
+            # Exact 0ms alignment with studio_shared.audio_post.build_srt_from_manifest (mov_text)
+            cue_start = max(start_ms, min(end_ms, sp_start))
+            cue_end = max(start_ms, min(end_ms, sp_end))
             min_dur = min(600, seg_ms)
             if cue_end - cue_start < min_dur:
                 cue_end = min(end_ms, cue_start + min_dur)
@@ -731,7 +827,7 @@ def burn_subtitles(
         shutil.copy2(srt_path, work / "subtitles.srt")
         fonts_dir = work / "fonts"
         fonts_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(resolved_font, fonts_dir / resolved_font.name)
+        shutil.copyfile(resolved_font, fonts_dir / resolved_font.name)
 
         vf = "subtitles=subtitles.srt:fontsdir=fonts:force_style='FontSize=20,Outline=2,Shadow=1,MarginV=24'"
         cmd = [
@@ -930,6 +1026,35 @@ def build_image_contact_sheet(
         if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
             tmp_out.unlink(missing_ok=True)
             return None
+        if not has_drawtext:
+            try:
+                from PIL import Image, ImageDraw, ImageFont
+
+                with Image.open(tmp_out) as im:
+                    rgba = im.convert("RGBA")
+                    overlay = Image.new("RGBA", rgba.size, (0, 0, 0, 0))
+                    draw = ImageDraw.Draw(overlay)
+                    fp = find_cjk_font()
+                    try:
+                        font: Any = ImageFont.truetype(str(fp), 14) if fp else ImageFont.load_default()
+                    except Exception:
+                        font = ImageFont.load_default()
+                    for idx, (label, _img_p) in enumerate(valid):
+                        safe_lbl = _CTRL_RE.sub("", str(label or "")).strip()[:64]
+                        if not safe_lbl:
+                            continue
+                        r_idx = idx // cols
+                        c_idx = idx % cols
+                        ox = c_idx * w + 8
+                        oy = r_idx * cell_h + 8
+                        bbox = draw.textbbox((0, 0), safe_lbl, font=font)
+                        tw = max(1, bbox[2] - bbox[0])
+                        th = max(1, bbox[3] - bbox[1])
+                        draw.rectangle((ox, oy, ox + tw + 10, oy + th + 8), fill=(0, 0, 0, 175))
+                        draw.text((ox + 5, oy + 4 - bbox[1]), safe_lbl, fill=(255, 255, 255, 255), font=font)
+                    Image.alpha_composite(rgba, overlay).convert("RGB").save(tmp_out, quality=92)
+            except Exception:
+                pass
         os.replace(tmp_out, out_path)
         return out_path
     except Exception:

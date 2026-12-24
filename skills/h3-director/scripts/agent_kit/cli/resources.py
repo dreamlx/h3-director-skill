@@ -1040,6 +1040,8 @@ def cmd_create_sequel(args: argparse.Namespace) -> int:
             payload["raw_story"] = story
         if args.idempotency_key:
             payload["idempotency_key"] = args.idempotency_key
+        if getattr(args, "source_export_id", None):
+            payload["source_export_id"] = args.source_export_id
         res = client.create_sequel(args.project, payload)
         seq_proj = res.get("project") or {}
         text = (
@@ -1254,4 +1256,5 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sq.add_argument("--story", default=None)
     sq.add_argument("--story-file", default=None)
     sq.add_argument("--idempotency-key", default=None)
+    sq.add_argument("--source-export-id", default=None)
     sq.add_argument("--no-copy-assets", action="store_true")

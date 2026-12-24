@@ -239,6 +239,9 @@ class StudioClient:
     def config(self) -> dict[str, Any]:
         return self._request_json("GET", "/api/config", require_auth=False)
 
+    def list_builtin_bgm(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/builtin-bgm", require_auth=False)
+
     def list_projects(self) -> list[dict[str, Any]]:
         return self._request_json("GET", "/api/projects", require_auth=True)
 
@@ -494,9 +497,14 @@ class StudioClient:
     def update_shot(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request_json("PATCH", f"/api/shots/{shot_id}", json_body=payload, require_auth=True)
 
-    def use_prev_last_frame(self, shot_id: str) -> dict[str, Any]:
+    def use_prev_last_frame(
+        self, shot_id: str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         return self._request_json(
-            "POST", f"/api/shots/{shot_id}/use-prev-last-frame", require_auth=True
+            "POST",
+            f"/api/shots/{shot_id}/use-prev-last-frame",
+            json_body=payload or None,
+            require_auth=True,
         )
 
     def extract_voice_ref(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:

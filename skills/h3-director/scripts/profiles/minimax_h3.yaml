@@ -68,6 +68,15 @@ failure_tags:
     label: "相邻景别重复"
 
 style_presets:
+  - id: none
+    recommended_ratio: null
+    name: "原片直出（无风格拼句）"
+    badge: "纯自定义"
+    description: "不自动追加摄影风格或画质词，完全按你的正文描述直出。"
+    image_style_en: ""
+    environment_style_en: ""
+    video_style_en: ""
+
   - id: modern_cn_urban
     recommended_ratio: "9:16"
     name: "现代华人都市写实"

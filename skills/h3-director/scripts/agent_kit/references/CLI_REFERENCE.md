@@ -1,6 +1,6 @@
 # ai4all-studio CLI Complete Reference
 
-> Global options (before subcommand): `--base-url URL` (default `$STUDIO_BASE_URL` or `http://127.0.0.1:8090`), `--work-dir DIR` (default `.studio-work`), `--allow-insecure-http`, `--json`.
+> Global options (before subcommand): `--base-url URL` (default `$STUDIO_BASE_URL`; standalone `h3_director.py` defaults to `https://studio.ai4all.me`, monorepo `studio_cli.py` defaults to `http://127.0.0.1:8090`), `--work-dir DIR` (default `.studio-work`), `--allow-insecure-http`, `--json`.
 > Auth: environment variable `STUDIO_API_KEY` only (never pass plaintext keys as flags).
 
 ---
@@ -62,22 +62,23 @@
 - `studio shot reorder PROJECT ID1,ID2,... [--expected-plan-version N] [--json]` — Atomic shot reorder with index compaction.
 
 - `studio patch-shot PROJECT --shot SHOT [--title T] [--beat B] [--duration N] [--camera C] [--start S] [--action A] [--end E] [--handoff H] [--speaker SPK] [--dialogue DLG] [--audio AU] [--music M] [--mode r2v|i2v|t2v] [--assets A1,A2] [--video-asset-ids V1,V2|""] [--first-frame IMG|""] [--last-frame IMG|""] [--audio-asset VOICE|""] [--framing CARD_ID] [--clear-override] [--expected-updated-at TS] [--json-patch FILE] [--json]` — `$0` surgical field edit (depth unchanged).
-- `studio compile-preview PROJECT (--shot SHOT | --asset ASSET) [--model M] [--resolution R] [--duration N] [--mode r2v|i2v|t2v] [--turnaround-json FILE] [--json]` — `$0` preflight preview (`--shot` includes `routing_advice`).
+- `studio compile-preview PROJECT (--shot SHOT | --asset ASSET) [--model M] [--resolution R] [--duration N] [--mode r2v|i2v|t2v] [--turnaround-json FILE] [--json]` — `$0` preflight preview (`--shot` includes `applied_style_line` and `routing_advice`, incl. `camera_motion_prefers_r2v`). Note: `r2v` accepts `1..9` ready reference images; use built-in `--style none` for zero appended style phrase.
 - `studio revise-shot PROJECT --shot SHOT --instruction TEXT [--dry-run] [--clear-override] [--json]` — Optional cloud 27B single-shot rewrite.
 - `studio compose-keyframe PROJECT --shot SHOT [--slot first_frame|last_frame] [--refs A:role,...] [--prompt P] [--n 1|2] [--budget-usd USD] [--switch-i2v] [--dry-run] [--wait] [--poll-sec S] [--timeout-sec S] [--json]` — Compose dedicated shot keyframe via async `image_jobs`.
 - `studio image-job (status|wait) JOB_ID [--timeout S] [--poll-sec S] [--json]` — Poll async image job (timeout stops cleanly; never resubmits).
 - `studio upload-video PROJECT VIDEO_PATH [--name N] [--role-note R] [--bind-shots 1,2] [--json]` — Upload & normalize `2–15s` `ref_video` (`<=25MB` raw -> `<=15MB` H.264 MP4).
 - `studio shot-gen PROJECT --shot SHOT [--tier draft|final|2k] [--duration N] [--mode r2v|i2v|t2v] [--max-depth N] [--budget-usd USD] [--force-skip-draft] [--force-reroll] [--expected-updated-at TS] [--wait] [--poll-sec S] [--timeout-sec S] [--dry-run] [--json]` — Video generation with local SQLite ledger, draft/upgrade depth buckets, and `unknown_submit` guard.
 - `studio select-run PROJECT --shot SHOT --run RUN_ID [--json]`
-- `studio continue-frame PROJECT --shot SHOT [--json]` — Switch shot to `i2v` using previous included shot's trimmed tail frame.
+- `studio continue-frame PROJECT --shot SHOT [--json]` — Switch shot to `i2v` using previous included shot's trimmed tail frame (automatically sends `plan_version`, target `updated_at`, and source shot/run CAS fields to reject concurrent races with 409).
 - `studio set-included PROJECT --shot SHOT --value true|false [--json]` / `studio skip PROJECT --shot SHOT [--json]` / `studio include PROJECT --shot SHOT [--json]`
 
 ## 6. QA, Trimming, Audio Post & Export
 
-- `studio inspect-shot PROJECT --shot SHOT [--json]` — 5-panel contact sheet (`raw_head/cut_head/cut_mid/cut_tail/raw_tail`).
+- `studio inspect-shot PROJECT --shot SHOT [--dense [SEC]] [--json]` — Semantic contact sheet (`raw_head/cut_head/cut_mid/cut_tail/raw_tail` with duplicate timestamps merged; `--dense [SEC]` defaults to `0.5s`, max 24 frames, must be `> 0`; falls back to Pillow labels when FFmpeg `drawtext` is unavailable).
 - `studio qa-shot [PROJECT --shot SHOT | --video FILE --anchor IMG] [--stage1-only] [--write-tags] [--json]` — 2-stage video QA (`--write-tags` persists `failure_tags` in project mode).
 - `studio inspect-reel PROJECT [--json]` — Generate seam contact sheets across included shots.
 - `studio trim PROJECT --shot SHOT [--start SEC] [--end SEC] [--json]` — Absolute seconds; does not increment retry depth.
 - `studio lock-voice PROJECT --shot SHOT [--max-sec S] [--start-sec S] [--apply-all-r2v] [--to-shots 2,8] [--speaker NAME] [--json]` — Extract MP3 voice ref; `--speaker` matches `dialogue_speaker` strictly (fallback to `name:`/`name：` prefix only when empty; never binds by `asset_ids`).
-- `studio export PROJECT [--draft] [--out FILE] [--srt FILE] [--soft-subtitles] [--no-soft-subtitles] [--burn-subtitles] [--font FILE] [--bgm FILE|ASSET_ID] [--bgm-volume-db DB] [--bgm-offset-sec S] [--bgm-dips-json JSON_OR_FILE] [--ambience-asset FILE|ASSET_ID] [--ambience-volume-db DB] [--audio-fade-ms MS] [--no-loudnorm] [--dialogue-protection off|extend_picture|lock_picture_lcut] [--protect-dialogue] [--json]` — Export MP4 + optional SRT/subtitles (`lock_picture_lcut` keeps picture locked and preserves full dialogue across cuts; cloud `mov_text` soft subtitles default on unless `--no-soft-subtitles` is set).
+- `studio bgm-list [--json]` — `$0` list free CC0/PD built-in BGM tracks usable via `studio export PROJECT --bgm builtin:<id>`.
+- `studio export PROJECT [--draft] [--out FILE] [--srt FILE] [--soft-subtitles] [--no-soft-subtitles] [--burn-subtitles] [--font FILE] [--bgm FILE|ASSET_ID|builtin:ID] [--bgm-volume-db DB] [--bgm-offset-sec S] [--bgm-dips-json JSON_OR_FILE] [--ambience-asset FILE|ASSET_ID] [--ambience-volume-db DB] [--audio-fade-ms MS] [--no-loudnorm] [--dialogue-protection off|extend_picture|lock_picture_lcut] [--protect-dialogue] [--json]` — Export MP4 + optional SRT/subtitles (`lock_picture_lcut` keeps picture locked and preserves full dialogue across cuts; cloud `mov_text` soft subtitles default on unless `--no-soft-subtitles` is set; external SRT uses exact 0ms alignment with `mov_text`; JSON includes `draft_upgrade_hint` when 480P/mixed clips exist).
 - `studio mix-audio --video MP4 --clips-manifest JSON --speech JSON [--audio-cue YAML|JSON] [--shot-sources JSON|YAML] [--workdir DIR] [--output MP4] [--overwrite] [--allow-bgm-overlay] [--dry-run] [--json]` — `$0` local declarative audio mixer (strict `--workdir` containment, zero video re-encoding, subtitle packet parity).

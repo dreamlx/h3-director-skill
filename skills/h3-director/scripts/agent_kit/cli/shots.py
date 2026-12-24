@@ -216,6 +216,7 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
                 "ready_videos": pf.get("ready_videos") or [],
                 "ready_audios": pf.get("ready_audios") or [],
                 "final_prompt": pf.get("final_prompt") or "",
+                "applied_style_line": pf.get("applied_style_line") or "",
                 "routing_advice": pf.get("routing_advice"),
             }
             common._emit(out, as_json=args.json, text=out["final_prompt"])
@@ -247,6 +248,7 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
             "effective_ratio": res.get("effective_ratio"),
             "compiled_prompt": res.get("compiled_prompt") or "",
             "effective_params": res.get("effective_params") or {},
+            "token_advisory": res.get("token_advisory"),
             "warnings": res.get("warnings") or [],
         }
         common._emit(out, as_json=args.json, text=out["compiled_prompt"])
@@ -795,9 +797,24 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 for r in (proj.get("runs") or [])
             )
             if not has_draft:
+                from studio_shared.pricing import estimate_video_cost
+
+                draft_cost = estimate_video_cost(
+                    "MiniMax-H3-Turbo4",
+                    "480P",
+                    int(duration),
+                    len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
+                )
+                skip_cost = estimate_video_cost(
+                    model,
+                    resolution,
+                    int(duration),
+                    len(shot.get("asset_ids") or []) if mode == "r2v" else (1 if mode == "i2v" else 0),
+                )
                 raise LedgerError(
-                    f"Shot #{shot['shot_index']} has no succeeded 480P draft run yet. "
-                    "Run `--tier draft` first (Gate 2), or pass --force-skip-draft explicitly."
+                    f"Shot #{shot['shot_index']} has no succeeded 480P draft run yet. Choose one:\n"
+                    f"  1) Run `--tier draft` first (est. ~${draft_cost:.3f}, recommended)\n"
+                    f"  2) Pass `--tier {args.tier} --force-skip-draft` directly (est. ~${skip_cost:.3f})"
                 )
 
         gen_payload: dict[str, Any] = {
@@ -1003,11 +1020,46 @@ def cmd_select_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_prev_frame_cas_payload(proj: dict[str, Any], shot: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if proj.get("plan_version") is not None:
+        payload["expected_plan_version"] = int(proj["plan_version"])
+    if shot.get("updated_at") is not None:
+        payload["expected_shot_updated_at"] = float(shot["updated_at"])
+    shots = sorted(proj.get("shots") or [], key=lambda s: int(s.get("shot_index") or 0))
+    runs = proj.get("runs") or []
+    prev_shots = [
+        s
+        for s in shots
+        if int(s.get("shot_index") or 0) < int(shot.get("shot_index") or 0)
+        and s.get("included", True)
+    ]
+    if prev_shots:
+        prev_shot = prev_shots[-1]
+        runs_by_id = {r.get("id"): r for r in runs if r.get("id")}
+        prev_run = runs_by_id.get(prev_shot.get("active_run_id"))
+        if not prev_run or prev_run.get("status") != "succeeded" or not prev_run.get("media_path"):
+            candidates = [
+                r
+                for r in runs
+                if r.get("shot_id") == prev_shot.get("id")
+                and r.get("status") == "succeeded"
+                and r.get("media_path")
+            ]
+            prev_run = candidates[0] if candidates else None
+        if prev_shot.get("id"):
+            payload["expected_source_shot_id"] = str(prev_shot["id"])
+        if prev_run and prev_run.get("id"):
+            payload["expected_source_run_id"] = str(prev_run["id"])
+    return payload
+
+
 def cmd_continue_frame(args: argparse.Namespace) -> int:
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         shot = common._find_shot(proj, args.shot)
-        resp = client.use_prev_last_frame(shot["id"])
+        cas_payload = _resolve_prev_frame_cas_payload(proj, shot)
+        resp = client.use_prev_last_frame(shot["id"], cas_payload)
     common._emit(
         resp,
         as_json=args.json,

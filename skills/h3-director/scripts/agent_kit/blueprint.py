@@ -516,8 +516,8 @@ def audit_blueprint(
                 seen_refs.add(rn)
         if mode == "r2v" and len(refs) > max_refs:
             hard_errors.append(f"Shot #{idx}: r2v references ({len(refs)}) exceed limit {max_refs}.")
-        if mode == "r2v" and len(refs) < 2 and included:
-            warnings.append(f"Shot #{idx}: r2v has only {len(refs)} reference(s); import works as draft but preflight requires >= 2.")
+        if mode == "r2v" and len(refs) < 1 and included:
+            warnings.append(f"Shot #{idx}: r2v has {len(refs)} reference(s); import works as draft but preflight requires >= 1.")
 
         for frame_key in ("first_frame_name", "last_frame_name"):
             fname = s.get(frame_key)
