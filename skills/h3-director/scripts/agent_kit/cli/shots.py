@@ -1216,6 +1216,46 @@ def _resolve_prev_frame_cas_payload(
     return payload
 
 
+def cmd_extract_frame(args: argparse.Namespace) -> int:
+    run_id = (getattr(args, "run", None) or "").strip()
+    shot_tok = (getattr(args, "shot", None) or "").strip()
+    if bool(run_id) == bool(shot_tok):
+        raise StudioClientError("Specify exactly one of --run or --shot.")
+    if not math.isfinite(args.at) or args.at < 0:
+        raise StudioClientError("--at must be a finite, nonnegative timestamp in seconds.")
+    with common.make_client(args) as client:
+        proj = client.get_project(args.project)
+        shot = None
+        if not run_id:
+            shot = common._find_shot(proj, shot_tok)
+            run_id = str(shot.get("active_run_id") or "").strip()
+            if not run_id:
+                raise StudioClientError(
+                    f"Shot #{shot['shot_index']} has no active_run_id; pass --run explicitly or select a succeeded run first."
+                )
+        run = next((item for item in proj.get("runs") or [] if item.get("id") == run_id), None)
+        if run is None or (shot is not None and run.get("shot_id") != shot["id"]):
+            raise StudioClientError(f"Run {run_id!r} is not available for the selected project and shot.")
+        if run.get("status") != "succeeded":
+            raise StudioClientError(f"Run {run_id!r} has not succeeded; select a completed video run first.")
+        resp = client.extract_run_frame(
+            run_id,
+            args.at,
+            name=getattr(args, "name", None),
+            role_note=getattr(args, "role_note", None),
+        )
+    asset = resp["asset"]
+    common._emit(
+        resp,
+        as_json=args.json,
+        text=(
+            f"Extracted frame at {resp['timestamp_sec']:.3f}s from run {run_id} -> "
+            f"asset {asset['id']} ({asset['name']}, $0)."
+        ),
+    )
+    return 0
+
+
 def cmd_continue_frame(args: argparse.Namespace) -> int:
     as_ref = bool(getattr(args, "as_ref", False))
     replace_refs = bool(getattr(args, "replace_refs", False))
@@ -1482,6 +1522,18 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sr.add_argument("project")
     sr.add_argument("--shot", required=True)
     sr.add_argument("--run", required=True)
+
+    ef = sub.add_parser(
+        "extract-frame",
+        parents=[parent],
+        help="$0 extract an arbitrary timestamp frame from a succeeded run as a clean user_ref asset.",
+    )
+    ef.add_argument("project")
+    ef.add_argument("--run", default=None, help="Succeeded run ID belonging to PROJECT.")
+    ef.add_argument("--shot", default=None, help="Shot index (1-based) or shot ID (uses active_run_id).")
+    ef.add_argument("--at", type=float, required=True, help="Timestamp in seconds (>= 0).")
+    ef.add_argument("--name", default=None, help="Optional asset name.")
+    ef.add_argument("--role-note", default=None, help="Optional visual note (defaults to empty to avoid prompt pollution).")
 
     cf = sub.add_parser(
         "continue-frame",

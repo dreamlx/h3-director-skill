@@ -110,3 +110,20 @@ studio inspect-shot PROJECT --shot SHOT --dense 0.5 --out <output_dir>
 - `studio status PROJECT --json` lists `inflight_runs` directly without needing `--resume`.
 - `studio inspect-shot --dense` automatically adjusts `effective_interval_sec` when a clip exceeds 24 panels so the final frame (`cut_tail`) is always included.
 - Do **not** assume FL2VA short prompts beat full-control prompts, or that `3×5s` beats `1×15s` on wardrobe retention, until benchmark evidence confirms it.
+
+---
+
+## Recipe 7 · Local FL2VA Repair via Arbitrary Timestamp `extract-frame`
+
+When a long clip drifts in wardrobe or camera motion mid-shot, pull clean start/end anchor frames at `$0` and regenerate just the drifting segment with FL2VA (`first_frame` + `last_frame`):
+
+```bash
+studio extract-frame PROJECT --run RUN_ID --at 6.5 --name f_start --json
+studio extract-frame PROJECT --run RUN_ID --at 11.5 --name f_end --json
+studio shot add PROJECT --title "FL2VA repair" --duration 5 --mode i2v --excluded --json
+studio patch-shot PROJECT --shot <repair_shot> --mode i2v --first-frame <f_start_id> --last-frame <f_end_id> --audio-asset "" --video-asset-ids ""
+studio shot-gen PROJECT --shot <repair_shot> --mode i2v --tier turbo8 --duration 5 --raw-prompt --prompt-file <short_fl2va.txt> --budget-usd 1.0 --wait
+```
+
+- Use a succeeded run from `PROJECT`. Each `extract-frame` response reports the saved frame's presentation time. `role_note` defaults to empty.
+- Projects allow up to `32` total shot slots (`included=true` capped at `16`), so `--excluded` repair/A-B shots do not block your main reel.

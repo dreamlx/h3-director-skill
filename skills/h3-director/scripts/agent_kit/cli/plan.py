@@ -497,6 +497,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             {
                 "shot_index": s["shot_index"],
                 "shot_id": s["id"],
+                "title": s.get("title_zh"),
+                "title_zh": s.get("title_zh"),
                 "mode": s["mode"],
                 "included": bool(s.get("included", True)),
                 "duration": s["duration"],

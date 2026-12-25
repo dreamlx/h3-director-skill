@@ -518,6 +518,23 @@ class StudioClient:
             "POST", f"/api/shots/{shot_id}/extract-voice-ref", json_body=payload, require_auth=True
         )
 
+    def extract_run_frame(
+        self,
+        run_id: str,
+        timestamp_sec: float,
+        *,
+        name: str | None = None,
+        role_note: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"timestamp_sec": float(timestamp_sec)}
+        if name is not None:
+            payload["name"] = name
+        if role_note is not None:
+            payload["role_note"] = role_note
+        return self._request_json(
+            "POST", f"/api/runs/{run_id}/extract-frame", json_body=payload, require_auth=True
+        )
+
     def upload_audio_asset(
         self,
         project_id: str,

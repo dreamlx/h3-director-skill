@@ -30,6 +30,7 @@ from studio_shared.pricing import (
     get_offline_config,
     lookup_video_pricing,
 )
+from studio_shared.shot_limits import MAX_INCLUDED_SHOTS, MAX_TOTAL_SHOTS
 from studio_shared.storyboard_audit import (
     _SOLO_INTENT_RE,
     audit_project_storyboard as _shared_audit_project_storyboard,
@@ -441,8 +442,8 @@ def audit_blueprint(
     if not isinstance(shots, list) or not shots:
         hard_errors.append("shots must be a non-empty list.")
         shots = []
-    if len(shots) > 24:
-        hard_errors.append(f"shots count ({len(shots)}) exceeds limit 24.")
+    if len(shots) > MAX_TOTAL_SHOTS:
+        hard_errors.append(f"Total shots ({len(shots)}) exceeds the {MAX_TOTAL_SHOTS}-slot limit.")
 
     raw_total_sec = 0.0
     cut_total_sec = 0.0
@@ -597,6 +598,12 @@ def audit_blueprint(
                 est_draft_usd += c_d
                 est_final_usd += c_f
                 est_selected_usd += c_s
+
+    if included_count > MAX_INCLUDED_SHOTS:
+        hard_errors.append(
+            f"Included shots ({included_count}) exceeds the limit of {MAX_INCLUDED_SHOTS}. "
+            "Set included=false for experimental shots."
+        )
 
     if included_count > 0:
         if target_sec > 0 and abs(cut_total_sec - target_sec) > tolerance_sec:

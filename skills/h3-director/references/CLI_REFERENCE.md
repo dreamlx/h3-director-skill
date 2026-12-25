@@ -58,7 +58,7 @@
 
 ## 5. Shots, Keyframes, Video Generation & Selection
 
-- `studio shot add PROJECT [--after INDEX] [--title T] [--beat B] [--duration N] [--mode r2v|i2v|t2v] [--excluded] [--expected-plan-version N] [--json]` — Atomic shot insert (cap 16; `--excluded` sets `included=false` for experimental shots).
+- `studio shot add PROJECT [--after INDEX] [--title T] [--beat B] [--duration N] [--mode r2v|i2v|t2v] [--excluded] [--expected-plan-version N] [--json]` — Atomic shot insert (`included=true` capped at `16`; total slots incl. `--excluded` experimental shots capped at `32`).
 - `studio shot delete PROJECT SHOT [--force] [--expected-plan-version N] [--json]` — Atomic shot delete (hard-blocks inflight exports/runs/image_jobs even with `--force`; never `unlink()`s files; preserves reused tail frames/voice refs and marks emptied `fact_bindings` as `needs_rebind`).
 - `studio shot reorder PROJECT ID1,ID2,... [--expected-plan-version N] [--json]` — Atomic shot reorder with index compaction.
 
@@ -71,6 +71,7 @@
 - `studio upload-video PROJECT VIDEO_PATH [--name N] [--role-note R] [--bind-shots 1,2] [--json]` — Upload & normalize `2–15s` `ref_video` (`<=25MB` raw -> `<=15MB` H.264 MP4).
 - `studio shot-gen PROJECT --shot SHOT [--tier draft|turbo8|final|2k] [--model M] [--resolution R] [--duration N] [--mode r2v|i2v|t2v] [--raw-prompt] [--prompt P | --prompt-file FILE] [--max-depth N] [--budget-usd USD] [--force-skip-draft] [--force-reroll] [--expected-updated-at TS] [--wait] [--poll-sec S] [--timeout-sec S] [--dry-run] [--json]` — Video generation with local SQLite ledger, draft/upgrade depth buckets, and `unknown_submit` guard (`--tier turbo8` runs `MiniMax-H3-Turbo8 768P`; `--model`/`--resolution` override tier defaults; `--dry-run` always returns cost, `effective_ratio`, `expected_output_ratio`, and `final_prompt_sha256` without blocking on draft gate; `--raw-prompt` bypasses H3-IR wrapping & `prompt_override_format` checks while enforcing 7,000-char limit, ref bindings, `INV-23` mutex, and budget guards).
 - `studio select-run PROJECT --shot SHOT --run RUN_ID [--json]`
+- `studio extract-frame PROJECT (--run RUN_ID | --shot SHOT) --at SEC [--name N] [--role-note R] [--json]` — `$0` save the frame displayed at the specified time from a succeeded run in `PROJECT` as a `user_ref` asset. `--shot` uses its selected run. `--at` must be finite and nonnegative. The response reports the saved frame's presentation time. `role_note` defaults to empty.
 - `studio continue-frame PROJECT --shot SHOT [--as-ref] [--replace-refs] [--source-run RUN_ID] [--json]` — Extract tail frame from previous included shot's active run (or explicit `--source-run` on a preceding shot) and bind as `i2v` `first_frame` (default) or `r2v` reference image without changing mode (`--as-ref`, optional `--replace-refs` for 1-ref `r2v`). Automatically sends CAS fields (`plan_version`, target `updated_at`, source shot/run) to reject concurrent races with 409.
 - `studio set-included PROJECT --shot SHOT --value true|false [--json]` / `studio skip PROJECT --shot SHOT [--json]` / `studio include PROJECT --shot SHOT [--json]`
 
