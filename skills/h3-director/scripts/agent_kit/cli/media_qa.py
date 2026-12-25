@@ -61,8 +61,15 @@ def cmd_inspect_shot(args: argparse.Namespace) -> int:
     lines = [
         f"Contact sheet: {sheet['out_png']} (run={run['id']}, active={out['is_active_run']}, dur={sheet['media']['duration']}s, audio={sheet['media']['has_audio']})",
         f"Panels: {[(p['name'], p['timestamp_sec']) for p in sheet['panels']]} (duplicated={sheet['duplicated_panels']})",
-        "Note: 5-panel sheet cannot verify full motion fluency or lip-sync; watch exported MP4 for final Gate 4.",
     ]
+    eff_step = sheet.get("effective_interval_sec")
+    if dense_interval is not None and eff_step is not None and abs(float(eff_step) - float(dense_interval)) > 0.01:
+        lines.append(
+            f"Note: dense interval auto-adjusted from {dense_interval}s to {eff_step}s to cover through the final frame within 24 panels."
+        )
+    lines.append(
+        "Note: 5-panel sheet cannot verify full motion fluency or lip-sync; watch exported MP4 for final Gate 4."
+    )
     common._emit(out, as_json=args.json, text="\n".join(lines))
     return 0
 

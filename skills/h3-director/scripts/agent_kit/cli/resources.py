@@ -12,7 +12,7 @@ from typing import Any
 
 from agent_kit.client import StudioClientError
 from agent_kit.media_tools import build_image_contact_sheet, read_image_dimensions
-from studio_shared.pricing import estimate_image_operation_cost
+from studio_shared.pricing import estimate_image_operation_cost, resolve_keyframe_sizes
 
 from . import common
 
@@ -311,6 +311,26 @@ def cmd_asset(args: argparse.Namespace) -> int:
             )
             return 0
 
+        if action == "promote-run":
+            proj = client.get_project(args.project)
+            target = common._find_asset(proj, args.asset)
+            payload: dict[str, Any] = {"kind": args.kind}
+            if args.name is not None:
+                payload["name"] = args.name
+            if args.role_note is not None:
+                payload["role_note"] = args.role_note
+            res = client.promote_asset_image_run(target["id"], str(args.run), payload)
+            promoted = res.get("asset") or {}
+            common._emit(
+                res,
+                as_json=args.json,
+                text=(
+                    f"Promoted image run {res.get('source_image_run_id')} from {res.get('source_asset_id')} "
+                    f"-> new asset {promoted.get('id')} ({promoted.get('kind')}: {promoted.get('name')})."
+                ),
+            )
+            return 0
+
         if action == "derive-portrait":
             proj = client.get_project(args.project)
             parent = common._find_asset(proj, args.asset)
@@ -477,12 +497,20 @@ def cmd_asset(args: argparse.Namespace) -> int:
             if args.dry_run:
                 import hashlib
 
+                try:
+                    provider_size: str | None = resolve_keyframe_sizes(str(ratio_val or ""))[
+                        "provider_generation_size"
+                    ]
+                except ValueError:
+                    provider_size = None
                 prompt_sha = hashlib.sha256(resolved_prompt.strip().encode("utf-8")).hexdigest()
                 out = {
                     "dry_run": True,
                     "asset_id": target["id"],
                     "raw_prompt_mode": raw_prompt_flag,
                     "prompt_sha256": prompt_sha,
+                    "provider_size": provider_size,
+                    "estimate_status": pricing.get("estimate_status"),
                     "request": payload,
                     "resolved_reference_ids": ordered_ids,
                     "pricing": pricing,
@@ -497,7 +525,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
                     as_json=args.json,
                     text=(
                         f"DRY RUN asset edit {target['id']}: n={args.n} refs={len(ordered_ids)} "
-                        f"format={args.format} ratio={ratio_val} raw={raw_prompt_flag} "
+                        f"format={args.format} ratio={ratio_val} size={provider_size or '-'} "
+                        f"raw={raw_prompt_flag} estimate_status={pricing.get('estimate_status') or '-'} "
                         f"sha256={prompt_sha[:12]} {common.format_pricing_note(pricing)}"
                     ),
                 )
@@ -1164,6 +1193,14 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_sr.add_argument("asset", help="Asset ID or exact name.")
     ast_sr.add_argument("--run", required=True, help="Target image_run_id.")
     ast_sr.add_argument("--source", choices=("user_selected", "agent_selected"), default="agent_selected")
+
+    ast_pr = ast_sub.add_parser("promote-run", parents=[parent], help="$0 copy a succeeded candidate image_run into a new independent asset (preserves source primary).")
+    ast_pr.add_argument("project")
+    ast_pr.add_argument("asset", help="Source asset ID or exact name.")
+    ast_pr.add_argument("--run", required=True, help="Succeeded image_run_id belonging to the source asset.")
+    ast_pr.add_argument("--kind", choices=("user_ref", "character"), default="user_ref")
+    ast_pr.add_argument("--name", default=None, help="Optional name for the promoted asset.")
+    ast_pr.add_argument("--role-note", default=None, help="Optional role note (defaults to inheriting non-operational source note).")
 
     ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v1/images/edits image edit job (supports multi-ref & --dry-run).")
     ast_ed.add_argument("project")

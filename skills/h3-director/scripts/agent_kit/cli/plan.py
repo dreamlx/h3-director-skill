@@ -459,9 +459,39 @@ def cmd_status(args: argparse.Namespace) -> int:
     summary = ledger.get_budget_summary(proj["id"])
     tier_depths_map = summary.get("shot_tier_depths") or {}
     shot_rows = []
-    runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}
+    runs_list = list(proj.get("runs") or [])
+    runs_by_id = {r["id"]: r for r in runs_list}
+    shots_by_id = {s["id"]: s for s in (proj.get("shots") or [])}
+    inflight_statuses = common.INFLIGHT_RUN_STATES | {"unknown_submit"}
+    inflight_runs: list[dict[str, Any]] = []
+    inflight_by_shot: dict[str, dict[str, Any]] = {}
+    for r in sorted(
+        runs_list,
+        key=lambda item: (
+            int((shots_by_id.get(item.get("shot_id")) or {}).get("shot_index") or 0),
+            float(item.get("created_at") or 0.0),
+        ),
+    ):
+        if r.get("status") not in inflight_statuses:
+            continue
+        shot_obj = shots_by_id.get(r.get("shot_id")) or {}
+        info = {
+            "run_id": r["id"],
+            "shot_id": r.get("shot_id"),
+            "shot_index": shot_obj.get("shot_index"),
+            "status": r.get("status"),
+            "mode": r.get("mode"),
+            "resolution": r.get("resolution"),
+            "duration": r.get("duration"),
+            "task_id": r.get("task_id"),
+        }
+        inflight_runs.append(info)
+        if r.get("shot_id"):
+            inflight_by_shot[str(r["shot_id"])] = info
+
     for s in proj.get("shots") or []:
         active_run = runs_by_id.get(s.get("active_run_id") or "")
+        inflight_run = inflight_by_shot.get(str(s["id"]))
         td = tier_depths_map.get(s["id"]) or {"draft": 0, "upgrade": 0}
         shot_rows.append(
             {
@@ -478,6 +508,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "active_run_id": s.get("active_run_id"),
                 "active_run_status": active_run.get("status") if active_run else None,
                 "active_run_res": active_run.get("resolution") if active_run else None,
+                "inflight_run_id": inflight_run["run_id"] if inflight_run else None,
+                "inflight_run_status": inflight_run["status"] if inflight_run else None,
                 "updated_at": s.get("updated_at"),
                 "prompt_override_en": s.get("prompt_override_en"),
                 "camera_zh": s.get("camera_zh"),
@@ -497,6 +529,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "style_preset": proj["style_preset"],
         "plan_version": proj.get("plan_version"),
         "shots": shot_rows,
+        "inflight_runs": inflight_runs,
         "reconciled": reconciled,
     }
     if args.budget:
@@ -519,9 +552,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
     for sr in shot_rows:
         mark = "ON" if sr["included"] else "SKIP"
-        lines.append(
-            f"  #{sr['shot_index']:02d} [{mark}] {sr['mode']} {sr['duration']}s trim=[{sr['trim_start_sec']},{sr['trim_end_sec']}] depth={sr['draft_depth']}d/{sr['upgrade_depth']}u active={sr['active_run_id'] or '-'} ({sr['active_run_res'] or '-'})"
+        inflight_note = (
+            f" inflight={sr['inflight_run_id']} ({sr['inflight_run_status']})"
+            if sr["inflight_run_id"]
+            else ""
         )
+        lines.append(
+            f"  #{sr['shot_index']:02d} [{mark}] {sr['mode']} {sr['duration']}s trim=[{sr['trim_start_sec']},{sr['trim_end_sec']}] depth={sr['draft_depth']}d/{sr['upgrade_depth']}u active={sr['active_run_id'] or '-'} ({sr['active_run_res'] or '-'}){inflight_note}"
+        )
+    if inflight_runs:
+        summary_items = ", ".join(
+            f"#{r['shot_index']}:{r['run_id']}({r['status']})" for r in inflight_runs
+        )
+        lines.append(f"Inflight/unknown runs ({len(inflight_runs)}): {summary_items}")
     for m in manual_required:
         lines.append(f"MANUAL_CHECK: run={m['run_id']} status={m['status']} - {m['note']}")
     common._emit(out, as_json=args.json, text="\n".join(lines))

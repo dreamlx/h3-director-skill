@@ -79,6 +79,7 @@ studio import-plan new blueprint.yaml --style hk_cinema_noir --ratio 16:9 # or -
 studio assets-gen PROJECT --n 2 --purpose portrait --budget-usd 2.0 --wait
 studio asset inspect PROJECT "男主" --all-runs --thumb --json        # $0 -> .studio-work/.../assets/<id>/ (omit --thumb for full-res)
 studio asset select-run PROJECT "男主" --run IMGRUN_ID               # CAS switch winner
+studio asset promote-run PROJECT ASSET --run RUN_ID --kind user_ref  # $0 copy candidate to new ref (primary untouched)
 studio asset crop PROJECT "男主" --mode ratio_center --ratio 9:16    # $0 local server crop (--replace or new_user_ref)
 
 # Optional: multi-ref edit or dedicated keyframe (only when r2v framing is insufficient)
@@ -93,7 +94,7 @@ studio continue-frame PROJECT --shot 2 --as-ref --replace-refs       # extract p
 studio patch-shot PROJECT --shot 1 --first-frame "剧照" --mode i2v   # $0 reuse existing image as first_frame
 studio patch-shot PROJECT --shot 1 --audio-asset "" --video-asset-ids ""  # clear mutex before i2v
 studio patch-shot PROJECT --shot 3 --framing cu --clear-override --expected-updated-at TS
-studio compile-preview PROJECT --shot 1 --json                       # final_prompt, applied_style_line, cost & routing_advice
+studio compile-preview PROJECT --shot 1 --json                       # prompt, cost, expected shot ratio & routing_advice
 
 # Raw passthrough (advanced power users / A/B prompt research — skips Studio suffixes, no_text_clause & H3-IR wrapping while keeping safety/budget gates)
 studio assets-gen PROJECT --asset-id "男主" --raw-prompt --prompt-file poster.txt --dry-run

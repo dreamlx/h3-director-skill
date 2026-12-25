@@ -8,7 +8,7 @@ Copy-ready primitive sequences for AI Agents (Codex / Claude Code / Hermes / Ant
 
 ## Recipe 1 · Single Image → Video (`i2v` / `I2VA`, Fixed Camera or Exact First Frame)
 
-Use `i2v` when the opening frame MUST lock to the source image (fixed-camera acting, exact tail continuation, or static poster shot). Note: `i2v` submits `ratio=adaptive`, so output aspect follows the first frame's natural ratio rather than the project ratio.
+Use `i2v` when the opening frame must lock to the source image (fixed-camera acting, exact tail continuation, or static poster shot). It submits `ratio=adaptive` and follows the first frame's display aspect ratio for that shot.
 
 ```bash
 studio asset upload-image PROJECT <image.png> --kind user_ref --name <name> --json
@@ -18,7 +18,8 @@ studio shot-gen PROJECT --shot SHOT --mode i2v --tier turbo8 --duration 5 --raw-
 ```
 
 - Always clear `--audio-asset ""` and `--video-asset-ids ""` when switching a shot from `r2v` to `i2v` (avoids `409 mode_binding_conflict`).
-- Keep `shot-gen --dry-run` first when exploring new prompts or checking cost + `final_prompt_sha256`.
+- Run `shot-gen --dry-run` to check cost, `expected_output_ratio`, `effective_ratio`, and `final_prompt_sha256`. With `i2v`, the expected ratio is null until preflight can read the first frame's display dimensions.
+- Cloud reel export sets the canvas width and height from the corresponding maxima of the selected clips, rounding each up to an even pixel count. It scales clips with their aspect ratio preserved and pads as needed. Exporting a single square clip produces a square reel even in a vertical project.
 
 ---
 
@@ -36,7 +37,7 @@ studio shot-gen PROJECT --shot SHOT --mode r2v --tier turbo8 --duration 5 --raw-
 
 ---
 
-## Recipe 3 · Multi-Candidate Iteration & Targeted Candidate Edit (`v0.9.5`)
+## Recipe 3 · Multi-Candidate Iteration, Targeted Edit & `$0` Promote-Run
 
 Existing primary images are never overwritten automatically (`existing_primary_preserved`). Multiple candidate-producing `generate`/`edit` jobs may run concurrently on the same asset up to the tenant concurrency limit (default `7`).
 
@@ -45,10 +46,12 @@ studio assets-gen PROJECT --asset-id ASSET --n 2 --purpose full_body --budget-us
 studio asset inspect PROJECT ASSET --all-runs --thumb --json
 studio asset edit PROJECT ASSET --source-image-run-id RUN_ID --prompt <instruction> --n 2 --budget-usd 1.0 --wait
 studio asset select-run PROJECT ASSET --run RUN_ID --source agent_selected
+studio asset promote-run PROJECT ASSET --run RUN_ID --kind user_ref --json
+studio patch-shot PROJECT --shot SHOT --mode i2v --first-frame <promoted_asset_id>
 ```
 
 - `--source-image-run-id RUN_ID` edits directly from any succeeded candidate of the **same** asset without switching the active primary first (incompatible with `--no-self`).
-- To preserve the old primary while binding a **different** candidate as a shot's `first_frame`, download it via `asset inspect`, upload it as a new `user_ref` via `asset upload-image`, and bind via `patch-shot --first-frame`.
+- `studio asset promote-run` copies any succeeded candidate into a new independent `user_ref` or `character` asset at `$0` (no download/re-upload round-trip, leaves the source primary untouched, and never copies operational `role_note` text into prompts).
 
 ---
 
@@ -86,3 +89,24 @@ studio billing --since $T0 --json
 
 - Drop `--wait` to launch independent shots concurrently; poll each run with `studio status PROJECT --json` instead of resubmitting.
 - Never share `studio billing --raw` output externally (contains account metadata).
+
+---
+
+## Recipe 6 · Multi-Angle Casting, Mid-Flow Reference Updates & Experimental Shot Isolation
+
+Keep the WebUI lightweight and manage multi-angle casting or mid-flow reference swaps with CLI primitives:
+
+```bash
+studio asset upload-image PROJECT <clean_front_photo.png> --kind user_ref --name front_ref --json
+studio asset edit PROJECT ASSET --refs <front_ref_asset_id> --prompt <side_view_instruction> --n 2 --budget-usd 1.5 --wait
+studio asset promote-run PROJECT ASSET --run RUN_ID --kind user_ref --name side_anchor --json
+studio shot add PROJECT --title <experiment> --duration 5 --mode r2v --excluded --json
+studio status PROJECT --json
+studio inspect-shot PROJECT --shot SHOT --dense 0.5 --out <output_dir>
+```
+
+- Review cropped front/side references separately before building multi-shot storyboards (storyboard sheets catch identity drift before video spend). Note: if you lack a real side photo, any generated side anchor is an inferred view rather than ground-truth geometry.
+- Pass `--excluded` on `studio shot add` for A/B or scratch shots so they stay out of default reel exports (`included=false`).
+- `studio status PROJECT --json` lists `inflight_runs` directly without needing `--resume`.
+- `studio inspect-shot --dense` automatically adjusts `effective_interval_sec` when a clip exceeds 24 panels so the final frame (`cut_tail`) is always included.
+- Do **not** assume FL2VA short prompts beat full-control prompts, or that `3×5s` beats `1×15s` on wardrobe retention, until benchmark evidence confirms it.

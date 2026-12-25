@@ -222,6 +222,11 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
                 "ok": pf.get("ok"),
                 "prompt_source": pf.get("prompt_source"),
                 "raw_prompt_mode": bool(pf.get("raw_prompt_mode")),
+                "effective_ratio": pf.get("effective_ratio"),
+                "expected_output_ratio": pf.get("expected_output_ratio"),
+                "expected_output_ratio_source": pf.get("expected_output_ratio_source"),
+                "expected_output_ratio_note_zh": pf.get("expected_output_ratio_note_zh"),
+                "first_frame_dimensions": pf.get("first_frame_dimensions"),
                 "hard_errors": pf.get("hard_errors") or [],
                 "soft_warnings": pf.get("soft_warnings") or [],
                 "estimated_cost_usd": pf.get("estimated_cost_usd"),
@@ -312,6 +317,13 @@ def _enrich_asset_dry_run_preview(
             entry["compiled_prompt_sha256"] = hashlib.sha256(
                 cp_text.encode("utf-8")
             ).hexdigest()
+            if prev.get("model") is not None:
+                entry["model"] = prev.get("model")
+            if prev.get("effective_ratio") is not None:
+                entry["effective_ratio"] = prev.get("effective_ratio")
+            eff_params = prev.get("effective_params") or {}
+            if isinstance(eff_params, dict) and eff_params.get("size") is not None:
+                entry["provider_size"] = eff_params.get("size")
             if prev.get("token_advisory") is not None:
                 entry["token_advisory"] = prev.get("token_advisory")
     except StudioClientError as exc:
@@ -463,6 +475,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                     "casting_purpose": eff_purpose,
                     "raw_prompt": raw_prompt_flag,
                     "pricing": pricing,
+                    "estimate_status": pricing.get("estimate_status"),
                     "dry_run": True,
                 }
                 preview_body: dict[str, Any] = {}
@@ -571,7 +584,9 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
     for item in jobs_out:
         if item.get("dry_run"):
             lines.append(
-                f"  - DRY RUN {item['name']} ({item['asset_id']}): n={item['n']} purpose={item['casting_purpose']} {common.format_pricing_note(item.get('pricing'))}"
+                f"  - DRY RUN {item['name']} ({item['asset_id']}): n={item['n']} purpose={item['casting_purpose']} "
+                f"size={item.get('provider_size') or '-'} estimate_status={item.get('estimate_status') or '-'} "
+                f"{common.format_pricing_note(item.get('pricing'))}"
             )
         elif wait_flag or item.get("status") in common.TERMINAL_IMAGE_JOB_STATES:
             lines.append(f"  - {item['name']} ({item['asset_id']}):")
@@ -962,6 +977,12 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     "model": model,
                     "resolution": resolution,
                     "duration": duration,
+                    "mode": mode,
+                    "effective_ratio": pf.get("effective_ratio"),
+                    "expected_output_ratio": pf.get("expected_output_ratio"),
+                    "expected_output_ratio_source": pf.get("expected_output_ratio_source"),
+                    "expected_output_ratio_note_zh": pf.get("expected_output_ratio_note_zh"),
+                    "first_frame_dimensions": pf.get("first_frame_dimensions"),
                     "estimated_cost_usd": est_cost,
                     "prehold_cost_usd": prehold_cost,
                     "raw_prompt": raw_prompt_flag,
@@ -976,6 +997,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 as_json=args.json,
                 text=(
                     f"DRY RUN shot #{shot['shot_index']} ({shot_id}): {model} {resolution} {duration}s "
+                    f"shot_ratio={pf.get('expected_output_ratio') or 'unknown'} ({pf.get('effective_ratio')}) "
                     f"est=${est_cost:.4f}{prehold_note} source={pf.get('prompt_source')} sha256={final_prompt_sha256[:12]}"
                     + (f"\nNOTE: {' '.join(notes)}" if notes else "")
                 ),
@@ -1284,12 +1306,15 @@ def cmd_shot(args: argparse.Namespace) -> int:
                 payload["title_zh"] = args.title
             if args.expected_plan_version is not None:
                 payload["expected_plan_version"] = int(args.expected_plan_version)
+            if getattr(args, "excluded", False):
+                payload["included"] = False
             res = client.create_shot(args.project, payload)
             sh = res.get("shot") or {}
+            skip_tag = " [SKIP]" if sh.get("included") is False else ""
             common._emit(
                 res,
                 as_json=args.json,
-                text=f"Added shot #{sh.get('shot_index')} ({sh.get('id')}) to {args.project} (plan_v{res.get('plan_version')}).",
+                text=f"Added shot #{sh.get('shot_index')}{skip_tag} ({sh.get('id')}) to {args.project} (plan_v{res.get('plan_version')}).",
             )
             return 0
 
@@ -1511,6 +1536,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sh_add.add_argument("--title", default=None)
     sh_add.add_argument("--duration", type=int, default=5)
     sh_add.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default="r2v")
+    sh_add.add_argument("--excluded", action="store_true", help="Create shot with included=false so it is excluded from default exports.")
     sh_add.add_argument("--expected-plan-version", type=int, default=None)
 
     sh_del = sh_sub.add_parser("delete", parents=[parent], help="Atomically delete a shot with dependency checks.")

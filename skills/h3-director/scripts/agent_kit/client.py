@@ -842,6 +842,19 @@ class StudioClient:
             require_auth=True,
         )
 
+    def promote_asset_image_run(
+        self,
+        asset_id: str,
+        image_run_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/assets/{self._seg(asset_id, 'asset_id')}/image-runs/{self._seg(image_run_id, 'image_run_id')}/promote",
+            json_body=payload or {},
+            require_auth=True,
+        )
+
     def submit_asset_inspect_vision(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request_json(
             "POST",

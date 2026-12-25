@@ -329,19 +329,36 @@ def build_contact_sheet(
     cut_mid = (eff_start + cut_tail) / 2.0
 
     duplicated = False
+    effective_interval_sec: float | None = None
     if dense_interval_sec is not None:
         raw_interval = float(dense_interval_sec)
         if raw_interval <= 0:
             raise ValueError("--dense interval must be a positive number > 0.")
         step = max(0.2, min(2.0, raw_interval))
-        raw_samples: list[tuple[str, float]] = []
-        t = eff_start
-        while t <= cut_tail + 1e-6 and len(raw_samples) < 24:
-            raw_samples.append((f"{t:.2f}s", min(t, safe_tail)))
-            t += step
-        if not raw_samples or abs(raw_samples[-1][1] - cut_tail) > 0.05 and len(raw_samples) < 24:
-            raw_samples.append((f"{cut_tail:.2f}s", cut_tail))
-        panels = raw_samples
+        max_panels = 24
+        span = max(0.0, cut_tail - eff_start)
+        if span <= 1e-6:
+            panels = [(f"{eff_start:.2f}s", eff_start)]
+            effective_interval_sec = step
+        else:
+            raw_samples: list[tuple[str, float]] = []
+            t = eff_start
+            while t <= cut_tail + 1e-6 and len(raw_samples) <= max_panels:
+                clamped = min(t, safe_tail)
+                raw_samples.append((f"{clamped:.2f}s", clamped))
+                t += step
+            if raw_samples and abs(raw_samples[-1][1] - cut_tail) > 0.05:
+                raw_samples.append((f"{cut_tail:.2f}s", cut_tail))
+            if len(raw_samples) <= max_panels:
+                panels = raw_samples
+                effective_interval_sec = step
+            else:
+                effective_interval_sec = span / float(max_panels - 1)
+                panels = []
+                for idx in range(max_panels - 1):
+                    ts = min(eff_start + idx * effective_interval_sec, safe_tail)
+                    panels.append((f"{ts:.2f}s", ts))
+                panels.append((f"{cut_tail:.2f}s", cut_tail))
     else:
         raw_panels = [
             ("raw_head", min(0.05, safe_tail)),
@@ -433,6 +450,9 @@ def build_contact_sheet(
         "duplicated_panels": duplicated,
         "drawtext_enabled": use_dt,
         "dense_interval_sec": dense_interval_sec,
+        "effective_interval_sec": (
+            round(effective_interval_sec, 3) if effective_interval_sec is not None else None
+        ),
     }
 
 
