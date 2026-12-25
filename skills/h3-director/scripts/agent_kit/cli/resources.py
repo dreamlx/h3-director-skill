@@ -440,6 +440,11 @@ def cmd_asset(args: argparse.Namespace) -> int:
                         found_ref = common._find_asset(proj, tok)
                         if found_ref["id"] not in ref_ids:
                             ref_ids.append(str(found_ref["id"]))
+            source_run_id = (getattr(args, "source_image_run_id", None) or "").strip() or None
+            if source_run_id and not include_self:
+                raise StudioClientError(
+                    "--source-image-run-id cannot be combined with --no-self."
+                )
             if not include_self and (ref_ids is None or len(ref_ids) == 0):
                 raise StudioClientError(
                     "Refusing empty reference set: pass --refs when --no-self is set."
@@ -467,6 +472,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
             }
             if raw_prompt_flag:
                 payload["raw_prompt"] = True
+            if source_run_id:
+                payload["source_image_run_id"] = source_run_id
             if args.dry_run:
                 import hashlib
 
@@ -1169,6 +1176,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed.add_argument("--n", type=int, choices=(1, 2), default=1)
     ast_ed.add_argument("--ratio", default=None, help="Target ratio override (defaults to project ratio).")
     ast_ed.add_argument("--no-self", action="store_true", help="Do not prepend the target asset itself as primary image.")
+    ast_ed.add_argument("--source-image-run-id", default=None, help="Edit from a specific succeeded candidate image_run_id of this asset instead of its current primary (incompatible with --no-self).")
     ast_ed.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ast_ed.add_argument("--dry-run", action="store_true", help="Print sanitized request and cost estimate without calling paid API.")
     ast_ed.add_argument("--wait", action="store_true", help="Poll image job until terminal status or timeout.")

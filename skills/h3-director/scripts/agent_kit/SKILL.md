@@ -126,6 +126,7 @@ studio billing --since $T0 --json                                    # strictly 
 ## References (Load On Demand)
 
 - [H3_PROMPT_GUIDE.md](references/H3_PROMPT_GUIDE.md) — Prompt teaching examples for `H3-Image` lighting/skin/poster & `H3 Video` (`I2VA` / `FL2VA` / `Ref2VA` / `--raw-prompt` / `--tier turbo8`)
+- [RECIPES.md](references/RECIPES.md) — Copy-ready primitive sequences for single-image `i2v`/`1-ref r2v`, candidate-source edits (`--source-image-run-id`), tail continuation, and A/B runs with billing checks
 - [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — Complete flag reference for all 39 CLI commands (incl. `bgm-list`, `studio continuity`, `create-sequel`, `plan --planner-tier`, `shot add|delete|reorder`, `asset derive-portrait`, `studio quota`, `doctor --require-auth`, async `export-jobs`)
 - [POST_PRODUCTION.md](references/POST_PRODUCTION.md) — 3-tier music strategy, cloud vs local editing boundary, minimal `audio_cue.yaml`, and native `ffmpeg` recipes
 - [BLUEPRINT_SCHEMA.md](references/BLUEPRINT_SCHEMA.md) — YAML/JSON blueprint schema and field typos
