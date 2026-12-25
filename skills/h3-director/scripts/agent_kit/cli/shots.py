@@ -1165,6 +1165,10 @@ def cmd_select_run(args: argparse.Namespace) -> int:
         run = common._pick_run_for_shot(proj, shot, args.run)
         if not run or run["status"] != "succeeded":
             raise StudioClientError(f"Run '{args.run}' is not a succeeded run on shot #{shot['shot_index']}.")
+        if not run.get("video_url"):
+            raise StudioClientError(
+                f"Run '{args.run}' has no playable media file (video_url missing) and cannot be selected."
+            )
         updated = client.update_shot(shot["id"], {"active_run_id": run["id"]})
         warns = common._downstream_continuity_warnings(proj, shot)
     out = {"shot_id": shot["id"], "shot_index": shot["shot_index"], "active_run_id": updated["active_run_id"], "warnings": warns}

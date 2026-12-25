@@ -106,8 +106,7 @@ def cmd_project(args: argparse.Namespace) -> int:
                 payload["raw_story"] = story
             if args.director_notes is not None:
                 payload["director_notes"] = args.director_notes
-            if args.style is not None:
-                payload["style_preset"] = args.style
+            payload["style_preset"] = args.style if args.style is not None else "none"
             if args.ratio is not None:
                 payload["ratio"] = args.ratio
             created = client.create_project(payload)
@@ -1119,7 +1118,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pj_c.add_argument("--story", default=None)
     pj_c.add_argument("--story-file", default=None)
     pj_c.add_argument("--director-notes", default=None)
-    pj_c.add_argument("--style", default=None)
+    pj_c.add_argument(
+        "--style",
+        default=None,
+        help="Style preset ID (default: none — zero appended style phrase; e.g. modern_cn_urban, hk_cinema_noir).",
+    )
     pj_c.add_argument("--ratio", default=None)
 
     pj_rc = pj_sub.add_parser("rewrite-context", parents=[parent], help="Read $0 rewrite context (digest, styles, ratios, updated_at).")

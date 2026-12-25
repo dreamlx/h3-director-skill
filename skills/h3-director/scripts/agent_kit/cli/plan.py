@@ -359,7 +359,7 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
         if target_pid == "new":
             create_payload: dict[str, Any] = {
                 "title": title_override or plan.get("project_title") or "未命名短片",
-                "style_preset": args.style or "modern_cn_urban",
+                "style_preset": args.style or "none",
                 "ratio": args.ratio or "9:16",
             }
             created = client.create_project(create_payload)
@@ -492,6 +492,34 @@ def cmd_status(args: argparse.Namespace) -> int:
     for s in proj.get("shots") or []:
         active_run = runs_by_id.get(s.get("active_run_id") or "")
         inflight_run = inflight_by_shot.get(str(s["id"]))
+        succ_runs = sorted(
+            (
+                r
+                for r in runs_list
+                if r.get("shot_id") == s["id"]
+                and r.get("status") == "succeeded"
+                and bool(r.get("video_url"))
+            ),
+            key=lambda item: (float(item.get("created_at") or 0.0), str(item.get("id") or "")),
+            reverse=True,
+        )
+        latest_succ = succ_runs[0] if succ_runs else None
+        active_playable = bool(
+            active_run
+            and active_run.get("status") == "succeeded"
+            and active_run.get("video_url")
+        )
+        has_newer_unselected = bool(
+            latest_succ
+            and (
+                not active_playable
+                or (
+                    latest_succ["id"] != active_run["id"]
+                    and float(latest_succ.get("created_at") or 0.0)
+                    > float(active_run.get("created_at") or 0.0)
+                )
+            )
+        )
         td = tier_depths_map.get(s["id"]) or {"draft": 0, "upgrade": 0}
         active_video_url = active_run.get("video_url") if active_run else None
         active_local_path: str | None = None
@@ -518,6 +546,11 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "active_run_res": active_run.get("resolution") if active_run else None,
                 "active_run_video_url": active_video_url,
                 "active_run_local_path": active_local_path,
+                "latest_succeeded_run_id": latest_succ["id"] if latest_succ else None,
+                "latest_succeeded_run_res": latest_succ.get("resolution") if latest_succ else None,
+                "has_newer_unselected_run": has_newer_unselected,
+                "newer_unselected_run_id": latest_succ["id"] if (has_newer_unselected and latest_succ) else None,
+                "newer_unselected_run_res": latest_succ.get("resolution") if (has_newer_unselected and latest_succ) else None,
                 "inflight_run_id": inflight_run["run_id"] if inflight_run else None,
                 "inflight_run_status": inflight_run["status"] if inflight_run else None,
                 "updated_at": s.get("updated_at"),
@@ -552,7 +585,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     lines = [
         f"Project {proj['id']} ({proj['title']}) | ratio={proj['ratio']} style={proj['style_preset']} v{proj.get('plan_version')}",
-        f"Local CLI committed estimate: ${summary['committed_usd']:.4f} (scope: local_cli_estimated_usd_only)",
+        f"Local CLI committed estimate: ${summary['committed_usd']:.4f} (scope: local_cli_estimated_usd_only; WebUI/other-device spend excluded — use 'studio billing' for true account total)",
     ]
     if summary.get("image_committed_usd", 0.0) > 0 or summary.get("image_has_unverified"):
         unv = " [contains unverified]" if summary.get("image_has_unverified") else ""
@@ -567,8 +600,14 @@ def cmd_status(args: argparse.Namespace) -> int:
             if sr["inflight_run_id"]
             else ""
         )
+        newer_note = (
+            f" newer_unselected={sr['newer_unselected_run_id']} ({sr['newer_unselected_run_res'] or '-'}) "
+            f"[run: studio select-run {proj['id']} --shot {sr['shot_index']} --run {sr['newer_unselected_run_id']}]"
+            if sr["has_newer_unselected_run"]
+            else ""
+        )
         lines.append(
-            f"  #{sr['shot_index']:02d} [{mark}] {sr['mode']} {sr['duration']}s trim=[{sr['trim_start_sec']},{sr['trim_end_sec']}] depth={sr['draft_depth']}d/{sr['upgrade_depth']}u active={sr['active_run_id'] or '-'} ({sr['active_run_res'] or '-'}){inflight_note}"
+            f"  #{sr['shot_index']:02d} [{mark}] {sr['mode']} {sr['duration']}s trim=[{sr['trim_start_sec']},{sr['trim_end_sec']}] depth={sr['draft_depth']}d/{sr['upgrade_depth']}u active={sr['active_run_id'] or '-'} ({sr['active_run_res'] or '-'}){inflight_note}{newer_note}"
         )
     if inflight_runs:
         summary_items = ", ".join(
@@ -643,7 +682,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "title": args.title or "未命名短片",
                     "raw_story": story_text or "",
                     "director_notes": args.director_notes or "",
-                    "style_preset": args.style or "modern_cn_urban",
+                    "style_preset": args.style or "none",
                     "ratio": args.ratio or "9:16",
                 }
                 created = client.create_project(create_payload)
@@ -948,7 +987,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ip.add_argument("project", help="'new' or existing project_id")
     ip.add_argument("blueprint", help="Path to .yaml/.yml/.json blueprint")
     ip.add_argument("--title", default=None)
-    ip.add_argument("--style", default=None)
+    ip.add_argument(
+        "--style",
+        default=None,
+        help="Style preset ID (default: none — zero appended style phrase; e.g. modern_cn_urban, hk_cinema_noir).",
+    )
     ip.add_argument("--ratio", default=None)
     ip.add_argument("--raw-story", default=None)
     ip.add_argument("--director-notes", default=None)
@@ -980,7 +1023,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     pl.add_argument("--planner-tier", choices=("free_27b", "fast_deepseek"), default=None, help="Planner model tier (default: free_27b).")
     pl.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap in USD (enforced for fast_deepseek).")
     pl.add_argument("--target-total-sec", type=int, default=None, help="Optional total runtime budget (10..240s).")
-    pl.add_argument("--style", default=None, help="Style preset ID.")
+    pl.add_argument(
+        "--style",
+        default=None,
+        help="Style preset ID (default: none — zero appended style phrase; e.g. modern_cn_urban, hk_cinema_noir).",
+    )
     pl.add_argument("--ratio", default=None, help="Aspect ratio (e.g. 9:16, 16:9).")
     pl.add_argument("--title", default=None, help="Initial title when project='new'.")
     pl.add_argument("--replace-mode", choices=("auto", "new_project", "overwrite"), default=None)

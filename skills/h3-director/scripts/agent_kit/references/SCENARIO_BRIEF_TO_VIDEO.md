@@ -24,8 +24,8 @@ Do **not** extract only the visual plot lines and silently feed them into a sing
 Before spending any money or collapsing shots, extract and state these 5 items from the brief:
 
 1. **Deliverables & format**: How many clips, target duration per clip, aspect ratio (`9:16` / `16:9`), resolution (`480P` / `768P` / `2K`).
-2. **Shot structure & mode**: Exact shot split (e.g., `3 × 5s`), and per-shot mode (`t2v` vs `i2v` / `r2v`).
-3. **Identity / reference anchors**: Which shots require confirmed character, prop, or location reference images before video generation.
+2. **Shot structure & mode**: Exact shot split (e.g., `3 × 5s`), and per-shot mode (`t2v` vs `i2v` / `r2v`). For a **fixed camera that only needs strict `9:16` / `16:9` lock** (no exact first/last frame required), prefer `r2v`. When **exact first/last frame continuity** is required, keep `i2v`, and first confirm the input frame ratio and `shot-gen --dry-run` `expected_output_ratio` (because `i2v` runs `ratio=adaptive`; crop/compose the frame to `9:16` / `16:9` beforehand if strict framing matters).
+3. **Identity / reference anchors & style**: Which shots require confirmed character, prop, or location reference images before video generation. CLI `import-plan new` / `project create` defaults to `--style none` so international or commercial briefs are never silently tinted with a regional drama preset; pass `--style <id>` only when intentionally styling.
 4. **Post-production items**: Every element assigned to post — real device screens, app screencasts, screenshots, checkmarks/badges, notification cards, subtitles, voiceover, licensed BGM, brand endcard/logo.
 5. **Hard prohibitions**: What must **never** be faked by the video model (e.g., readable CJK/English product UI, fake brand logos, fake completion notifications).
 
@@ -56,6 +56,7 @@ State which mode you are executing **before** submitting runs and again in the f
    - In Mode B without user-supplied references, explicitly mark **character identity unlocked**.
    - Never claim identity continuity is verified from over-the-shoulder, back-view, or silhouette frames where the face is not clearly visible.
 4. **Never pretend post-production happened in the prompt**: Writing "leave phone screen dark / no readable UI / no checkmark" prevents hallucinated fake UI — it does **not** fulfill the brief's real screencast or overlay requirement. Track every omitted item in the gap table.
+5. **Respect style neutrality and framing/ratio trade-offs**: Keep `--style none` (the CLI default on `import-plan new` / `project create`) unless the brief explicitly requests a house style preset. Use `r2v` when a fixed-camera shot only needs strict `9:16` / `16:9` lock; keep `i2v` when exact first/last frame continuity matters, and verify input frame ratio and `expected_output_ratio` via `shot-gen --dry-run` before generating.
 
 ---
 
