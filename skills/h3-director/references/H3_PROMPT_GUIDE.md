@@ -120,3 +120,11 @@ No background music.
   - 参考图数量：`r2v` 支持 **`1..9` 张**；`i2v` 支持首帧 / 首尾帧（与声线参考、动作参考视频互斥 `INV-23`）；
   - 协议标签：`<Subject N>` / `<Picture N>` / `<Video N>` / `<Audio N>` / `<d>[Lang] 原文</d>`，编号按预检后的实际输入顺序核对。
 - **预算与幂等**：`--raw-prompt` 同样先跑 `--dry-run` 核对 `final_prompt`、`final_prompt_sha256` 与 `estimated_cost_usd`；遇到超时或 `unknown_submit` 严禁盲目重提，先查 `status` 与 `billing --since $T0`。
+
+---
+
+## 外部公开案例索引（按需参考）
+
+- **15 秒时间轴与社区写法（MIT）**：[`ZeroLu/awesome-minimax-h3`](https://github.com/ZeroLu/awesome-minimax-h3) — 可用于借鉴单条 15 秒时间轴节拍（如 `0–3s / 3–7s / 7–12s / 12–15s`）的写法结构。
+  - **授权边界**：仓库文本为 MIT，但链接的 X 原帖视频素材需另看原帖授权，勿直接复用第三方成片素材。
+  - **制作单场景边界**：当用户输入的是多镜头产品制作单时，不要为了套用 15 秒模板而静默合并镜头；先按 [SCENARIO_BRIEF_TO_VIDEO.md](SCENARIO_BRIEF_TO_VIDEO.md) 拆解交付项、定妆要求与后期缺口。

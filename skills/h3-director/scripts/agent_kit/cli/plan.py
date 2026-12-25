@@ -493,6 +493,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         active_run = runs_by_id.get(s.get("active_run_id") or "")
         inflight_run = inflight_by_shot.get(str(s["id"]))
         td = tier_depths_map.get(s["id"]) or {"draft": 0, "upgrade": 0}
+        active_video_url = active_run.get("video_url") if active_run else None
+        active_local_path: str | None = None
+        if active_run and active_video_url:
+            cached = common._project_work_dir(args, proj["id"]) / "media" / f"{active_run['id']}.mp4"
+            if cached.is_file() and cached.stat().st_size > 0:
+                active_local_path = str(cached)
         shot_rows.append(
             {
                 "shot_index": s["shot_index"],
@@ -510,6 +516,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "active_run_id": s.get("active_run_id"),
                 "active_run_status": active_run.get("status") if active_run else None,
                 "active_run_res": active_run.get("resolution") if active_run else None,
+                "active_run_video_url": active_video_url,
+                "active_run_local_path": active_local_path,
                 "inflight_run_id": inflight_run["run_id"] if inflight_run else None,
                 "inflight_run_status": inflight_run["status"] if inflight_run else None,
                 "updated_at": s.get("updated_at"),

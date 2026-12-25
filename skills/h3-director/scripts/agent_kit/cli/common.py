@@ -60,12 +60,12 @@ def _project_work_dir(args: argparse.Namespace, project_id: str) -> Path:
     api_key = os.environ.get("STUDIO_API_KEY", "").strip()
     server_ns = compute_namespace(args.base_url.rstrip("/").lower())
     tenant_ns = compute_namespace(api_key or "anonymous")
-    return Path(args.work_dir) / server_ns / tenant_ns / project_id
+    return Path(args.work_dir).expanduser().resolve() / server_ns / tenant_ns / project_id
 
 
 def _default_get_ledger(args: argparse.Namespace) -> StudioLedger:
     api_key = os.environ.get("STUDIO_API_KEY", "").strip()
-    return StudioLedger(ledger_db_path(Path(args.work_dir), args.base_url, api_key))
+    return StudioLedger(ledger_db_path(Path(args.work_dir).expanduser().resolve(), args.base_url, api_key))
 
 
 _get_ledger = _default_get_ledger

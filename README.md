@@ -2,7 +2,7 @@
 
 Standalone, evidence-driven Agent Skill CLI for directing multi-shot MiniMax-H3 videos on [ai4all Studio](https://studio.ai4all.me) (`https://h3.ai4all.me`).
 
-> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.9.8`
+> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.9.9`
 
 ---
 

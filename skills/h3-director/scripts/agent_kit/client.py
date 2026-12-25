@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -211,7 +212,7 @@ class StudioClient:
             url = media_url
 
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
+        tmp_path = dest_path.parent / f".{dest_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part"
         try:
             with self._client.stream(
                 "GET", url, headers=self._headers(require_auth=True), timeout=max(self._timeout, 120.0)

@@ -85,11 +85,14 @@ from agent_kit.ledger import LedgerError, StudioLedger  # noqa: F401
 
 def build_parser() -> argparse.ArgumentParser:
     parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--base-url", default=argparse.SUPPRESS)
+    parent.add_argument("--work-dir", default=argparse.SUPPRESS)
+    parent.add_argument("--allow-insecure-http", action="store_true", default=argparse.SUPPRESS)
     parent.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     p = argparse.ArgumentParser(prog="studio", description="ai4all-studio Director CLI")
     p.add_argument("--base-url", default=os.environ.get("STUDIO_BASE_URL", "http://127.0.0.1:8090"))
-    p.add_argument("--work-dir", default=".studio-work")
+    p.add_argument("--work-dir", default=os.environ.get("STUDIO_WORK_DIR", ".studio-work"))
     p.add_argument("--allow-insecure-http", action="store_true")
     p.add_argument("--json", action="store_true", default=False)
 

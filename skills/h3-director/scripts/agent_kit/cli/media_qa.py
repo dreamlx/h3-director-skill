@@ -38,6 +38,8 @@ def cmd_inspect_shot(args: argparse.Namespace) -> int:
         cand = Path(raw_out)
         if cand.is_dir() or raw_out.endswith(("/", "\\")):
             out_png = cand / default_name
+        elif not cand.suffix:
+            out_png = cand.with_suffix(".png")
         else:
             out_png = cand
     else:

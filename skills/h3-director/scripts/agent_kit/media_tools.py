@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -389,7 +390,7 @@ def build_contact_sheet(
     use_dt = bool(caps["filters"].get("drawtext"))
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = out_png.with_suffix(".tmp.png")
+    tmp_out = out_png.parent / f".{out_png.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.png"
     try:
         with tempfile.TemporaryDirectory(prefix="studio_cs_") as td:
             tmp_dir = Path(td)
@@ -445,6 +446,7 @@ def build_contact_sheet(
 
     return {
         "out_png": str(out_png),
+        "mime_type": "image/png",
         "media": meta,
         "panels": [{"name": n, "timestamp_sec": round(t, 3)} for n, t in panels],
         "duplicated_panels": duplicated,
@@ -482,7 +484,7 @@ def build_seam_sheet(
     use_dt = bool(caps["filters"].get("drawtext"))
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = out_png.with_suffix(".tmp.png")
+    tmp_out = out_png.parent / f".{out_png.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.png"
     with tempfile.TemporaryDirectory(prefix="studio_seam_") as td:
         tmp_dir = Path(td)
         p_left = tmp_dir / "left.png"

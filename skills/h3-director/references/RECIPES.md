@@ -87,7 +87,9 @@ studio inspect-shot PROJECT --shot SHOT --dense 0.5 --out <output_dir>
 studio billing --since $T0 --json
 ```
 
-- Drop `--wait` to launch independent shots concurrently; poll each run with `studio status PROJECT --json` instead of resubmitting.
+- Drop `--wait` to launch independent shots or `10–15s` clips concurrently without proxy timeouts; `shot-gen` returns `run_id` immediately and records the local ledger, then poll with `studio status PROJECT --json` (`active_run_video_url` / `active_run_local_path`) instead of resubmitting.
+- Global flags (`--base-url`, `--work-dir`, `--allow-insecure-http`, `--json`) work both before and after subcommands; set `STUDIO_WORK_DIR` to pin an absolute cache/ledger directory across cwds.
+- Selection rule: the first succeeded run on an empty shot auto-selects as `active_run_id`; subsequent runs never overwrite an existing `active_run_id`.
 - Never share `studio billing --raw` output externally (contains account metadata).
 
 ---
