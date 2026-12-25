@@ -1157,7 +1157,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
         default=None,
     )
 
-    ast_up = ast_sub.add_parser("upload-image", parents=[parent], help="Upload an image asset into a project.")
+    ast_up = ast_sub.add_parser(
+        "upload-image",
+        parents=[parent],
+        help="Upload an image asset into a project (if slow/interrupted, check 'studio asset list' before retrying to avoid duplicates).",
+        description="Upload an image asset into a project (if slow/interrupted, check 'studio asset list' before retrying to avoid duplicates).",
+    )
     ast_up.add_argument("project")
     ast_up.add_argument("image_path")
     ast_up.add_argument("--kind", choices=("user_ref", "character", "environment"), default="user_ref")

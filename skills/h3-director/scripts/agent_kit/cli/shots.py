@@ -969,6 +969,15 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 )
             if raw_prompt_flag:
                 notes.append("Raw passthrough strips control chars and leading/trailing whitespace (including final newline).")
+            ready_refs = list(pf.get("ready_refs") or [])
+            refs_summary = (
+                ",".join(
+                    f"{r.get('role') or 'ref'}:{r.get('name') or '-'}({r.get('id') or '-'})"
+                    for r in ready_refs
+                )
+                if ready_refs
+                else "none"
+            )
             common._emit(
                 {
                     "dry_run": True,
@@ -978,6 +987,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     "resolution": resolution,
                     "duration": duration,
                     "mode": mode,
+                    "ready_refs": ready_refs,
                     "effective_ratio": pf.get("effective_ratio"),
                     "expected_output_ratio": pf.get("expected_output_ratio"),
                     "expected_output_ratio_source": pf.get("expected_output_ratio_source"),
@@ -997,6 +1007,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 as_json=args.json,
                 text=(
                     f"DRY RUN shot #{shot['shot_index']} ({shot_id}): {model} {resolution} {duration}s "
+                    f"refs=[{refs_summary}] "
                     f"shot_ratio={pf.get('expected_output_ratio') or 'unknown'} ({pf.get('effective_ratio')}) "
                     f"est=${est_cost:.4f}{prehold_note} source={pf.get('prompt_source')} sha256={final_prompt_sha256[:12]}"
                     + (f"\nNOTE: {' '.join(notes)}" if notes else "")
@@ -1504,7 +1515,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sg.add_argument("--model", default=None, help="Explicit video model override (e.g. MiniMax-H3-Turbo8).")
     sg.add_argument("--resolution", default=None, help="Explicit video resolution override (e.g. 480P, 768P, 2K).")
     sg.add_argument("--duration", type=int, default=None)
-    sg.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
+    sg.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None, help="Soft defaults: r2v for moving camera/reframing or project ratio; i2v for fixed camera/exact first-frame or FL2VA; t2v for text-only.")
     sg.add_argument("--max-depth", type=int, default=3)
     sg.add_argument("--budget-usd", type=float, default=5.0, help="Local cumulative estimated project budget cap in USD (NOT per-shot budget).")
     sg.add_argument("--force-skip-draft", action="store_true")
@@ -1513,10 +1524,10 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sg.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: send raw_prompt_text (or shot prompt_override_en) verbatim without H3-IR wrapping.")
     sg.add_argument("--prompt", default=None, help="Inline raw video prompt text (requires --raw-prompt).")
     sg.add_argument("--prompt-file", default=None, help="UTF-8 file containing raw video prompt text (requires --raw-prompt; mutually exclusive with --prompt).")
-    sg.add_argument("--wait", action="store_true")
+    sg.add_argument("--wait", action="store_true", help="Poll until terminal state (omit for parallel shots or 10-15s clips; poll via 'studio status').")
     sg.add_argument("--poll-sec", type=float, default=5.0)
     sg.add_argument("--timeout-sec", type=float, default=360.0)
-    sg.add_argument("--dry-run", action="store_true")
+    sg.add_argument("--dry-run", action="store_true", help="Preview compiled/raw prompt, bound ready_refs (first_frame vs reference), expected ratio, warnings, and cost without spending.")
 
     sr = sub.add_parser("select-run", parents=[parent], help="Explicitly select active succeeded run for a shot.")
     sr.add_argument("project")

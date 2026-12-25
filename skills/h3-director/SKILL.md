@@ -125,6 +125,18 @@ studio billing --since $T0 --json                                    # strictly 
 5. **Voice-lock & `i2v` mutex**: `lock-voice` defaults to `apply_to_other_shots=false`. With `--speaker <name>`, matching checks `dialogue_speaker` strictly (never binds blindly by `asset_ids`). Switching to `i2v` requires clearing bound voice/video references (`--audio-asset "" --video-asset-ids ""`).
 6. **Zero-leak, music & clean exports**: Never pass plaintext API keys in CLI arguments or logs. For a **single-shot clip (`<= 15s`)**, H3 native `music_en` is sufficient. For **multi-shot reels**, leave `music_en: ""` (avoid cross-cut music jumps) and ask the user for their own audio file (`--bgm ./song.mp3`) or mix locally (`mix-audio` / `ffmpeg`) with `--dialogue-protection lock_picture_lcut`. Only use `--bgm builtin:<id>` when `bgm-list` returns tracks (`count > 0`; servers may have no built-in tracks configured yet).
 
+## Minimal Shot Decision Tree (Soft Advice, Never Hard-Locked)
+
+> These are empirical **soft defaults**, NOT hard constraints. Deliberate artistic choices (double-exposure surrealism, 15s single-take experiments, non-standard prompts) are always allowed via explicit `--mode` or `--raw-prompt`.
+
+| Question | Soft Recommendation | Where to Read More |
+|---|---|---|
+| 1. Did the user drop a **Markdown production brief** (shot table, UI overlays, endcards)? | Split plates vs post-production gap table before generating | [SCENARIO_BRIEF_TO_VIDEO.md](references/SCENARIO_BRIEF_TO_VIDEO.md) |
+| 2. Fixed camera / exact opening frame, or moving camera / posture change? | Fixed camera or FL2VA -> `i2v`; push-in / pull-back / orbit / OTS / large posture change -> `1-ref r2v`; strict multi-beat order or locked room -> split into `5s` shots | [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) |
+| 3. Strict project aspect ratio (`9:16` / `16:9`) or adaptive? | Strict ratio -> `r2v`; `i2v` uses `ratio=adaptive` (non-standard frames like `640×680` may snap to `1:1`); always confirm `ready_refs` & `expected_output_ratio` via `shot-gen --dry-run` | [CLI_REFERENCE.md](references/CLI_REFERENCE.md) |
+| 4. Need custom typography, skin/lighting style, or verbatim prompt? | Pass `--raw-prompt --prompt-file <UTF-8>` (skips wrapper & irrelevant structured warnings) | [H3_PROMPT_GUIDE.md](references/H3_PROMPT_GUIDE.md) |
+| 5. Take failed, drifted, reordered beats, or spawned extra objects? | Inspect via `inspect-shot --dense 0.5`, check capability boundaries, or repair segment with Recipe 7 (`extract-frame`) | [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) · [RECIPES.md](references/RECIPES.md) |
+
 ## References (Task-to-Doc Routing Index)
 
 Load only what matches your current task:
@@ -137,4 +149,4 @@ Load only what matches your current task:
 | **Music, subtitles, audio mix, and post-production boundaries** | [POST_PRODUCTION.md](references/POST_PRODUCTION.md) — 3-tier music strategy, `audio_cue.yaml`, cloud vs local FFmpeg |
 | Exact **CLI flags, global options & JSON fields** | [CLI_REFERENCE.md](references/CLI_REFERENCE.md) — complete command reference (incl. `extract-frame`, `promote-run`, `bgm-list`, `continuity`, `create-sequel`, `plan --planner-tier`, `shot add|delete|reorder`, `derive-portrait`, `quota`) |
 | **YAML/JSON blueprint schema** & common field typos | [BLUEPRINT_SCHEMA.md](references/BLUEPRINT_SCHEMA.md) |
-| **Model limits, H3-IR guardrails & QA recovery** | [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) |
+| **Failure modes, model capability boundaries & avoiding wasted takes** | [PITFALLS_AND_BEST_PRACTICES.md](references/PITFALLS_AND_BEST_PRACTICES.md) — Image/Video limits (`i2v` spatial anchoring, `adaptive` snapping, skin/poster traps, `upload-image` & `--wait` pitfalls) & QA recovery |

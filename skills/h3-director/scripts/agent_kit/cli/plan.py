@@ -1004,7 +1004,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     bl = sub.add_parser(
         "billing",
         parents=[parent],
-        help="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1).",
+        help="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1; gateway logs both i2v and r2v as image_to_video — use 'studio status' to distinguish modes).",
+        description="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1; gateway logs both i2v and r2v as image_to_video — use 'studio status' to distinguish modes).",
     )
     bl.add_argument(
         "--gateway-url",
