@@ -5,7 +5,7 @@ profile:
   description: "Empirical profile verified by Baseline 04 Arm E (MiniMax-H3-Image uncensored V1 anchors -> H3 r2v)"
 
 official_limits:
-  duration_sec: [5, 15]
+  duration_sec: [4, 15]
   prompt_chars_max: 7000
   reference_images_max: 9
   reference_videos_max: 3

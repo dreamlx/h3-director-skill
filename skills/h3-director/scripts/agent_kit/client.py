@@ -348,7 +348,7 @@ class StudioClient:
         file_path: Path,
         *,
         kind: str = "user_ref",
-        name: str = "用户参考图",
+        name: str = "User Reference Image",
         role_note: str = "",
     ) -> dict[str, Any]:
         if not file_path.is_file():
@@ -541,7 +541,7 @@ class StudioClient:
         project_id: str,
         file_path: Path,
         *,
-        name: str = "项目配乐",
+        name: str = "Project BGM",
         role_note: str = "",
     ) -> dict[str, Any]:
         if not file_path.is_file():
@@ -585,7 +585,7 @@ class StudioClient:
         project_id: str,
         file_path: Path,
         *,
-        name: str = "动作参考视频",
+        name: str = "Motion Reference Video",
         role_note: str = "",
     ) -> dict[str, Any]:
         if not file_path.is_file():
@@ -670,10 +670,10 @@ class StudioClient:
                     "critic_stale": bool(job.get("critic_stale")),
                 }
             if status == "failed":
-                raise StudioClientError(str(job.get("error_message") or "AI 导演审片失败"))
+                raise StudioClientError(str(job.get("error_message") or "AI storyboard critic failed"))
             time.sleep(poll_sec)
         raise StudioClientError(
-            f"AI 导演审片任务（{job_id}）仍在后台执行，请稍后通过 GET /api/critic-jobs/{job_id} 查询结果。"
+            f"AI storyboard critic job ({job_id}) is still running; poll GET /api/critic-jobs/{job_id} later."
         )
 
     def revise_shot(self, shot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1039,3 +1039,52 @@ class StudioClient:
             "by_model": by_model,
             "items": filtered,
         }
+
+    # --- Phase 1B Director Co-Pilot Platform Seams ---
+
+    def get_director_state(self, project_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/director-state",
+        )
+
+    def apply_director_event(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/director-events",
+            json_body=payload,
+        )
+
+    def get_director_decisions(
+        self,
+        project_id: str,
+        *,
+        shot_id: str | None = None,
+        include_revoked: bool = False,
+    ) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
+        params: dict[str, str] = {}
+        if shot_id:
+            params["shot_id"] = str(shot_id)
+        if include_revoked:
+            params["include_revoked"] = "true"
+        suffix = f"?{urlencode(params)}" if params else ""
+        return self._request_json(
+            "GET",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/director-decisions{suffix}",
+        )
+
+    def list_director_proposals(
+        self,
+        project_id: str,
+        *,
+        shot_id: str | None = None,
+    ) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
+        suffix = f"?{urlencode({'shot_id': str(shot_id)})}" if shot_id else ""
+        return self._request_json(
+            "GET",
+            f"/api/projects/{self._seg(project_id, 'project_id')}/director-proposals{suffix}",
+        )

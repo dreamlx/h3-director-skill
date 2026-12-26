@@ -17,7 +17,7 @@ if __package__ in (None, ""):
 
 from agent_kit.audio_mix import MixError
 from agent_kit.blueprint import BlueprintError
-from agent_kit.cli import common, export_audio, media_qa, plan, resources, shots
+from agent_kit.cli import common, director_seams, export_audio, media_qa, plan, resources, shots
 from agent_kit.cli.common import (  # noqa: F401
     ALLOWED_SHOT_PATCH_FIELDS,
     INFLIGHT_RUN_STATES,
@@ -31,6 +31,11 @@ from agent_kit.cli.common import (  # noqa: F401
     _pick_run_for_shot,
     _project_work_dir,
     _reconcile_ledger,
+)
+from agent_kit.cli.director_seams import (  # noqa: F401
+    cmd_decision,
+    cmd_director_state,
+    cmd_proposals,
 )
 from agent_kit.cli.export_audio import (  # noqa: F401
     _resolve_lock_voice_targets,
@@ -102,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     export_audio.register_subcommands(sub, parent)
     shots.register_subcommands(sub, parent)
     media_qa.register_subcommands(sub, parent)
+    director_seams.register_subcommands(sub, parent)
     return p
 
 
@@ -147,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         "include": lambda a: cmd_set_included(a, True),
         "bgm-list": cmd_bgm_list,
         "export": cmd_export,
+        "director-state": cmd_director_state,
+        "decision": cmd_decision,
+        "proposals": cmd_proposals,
     }
     try:
         handler = handlers.get(args.command)

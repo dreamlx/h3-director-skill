@@ -345,7 +345,7 @@ def audit_blueprint(
     cfg = server_config if isinstance(server_config, dict) and server_config.get("project_policy") else _OFFLINE_CONFIG
     pricing_source = "server" if cfg is server_config else "offline_estimate"
     limits = cfg.get("official_limits") or _OFFLINE_CONFIG["official_limits"]
-    dur_bounds = limits.get("duration_sec") or [5, 15]
+    dur_bounds = limits.get("duration_sec") or [4, 15]
     min_dur, max_dur = int(dur_bounds[0]), int(dur_bounds[1])
     max_refs = int(limits.get("reference_images_max") or 9)
     dialogue_limits = cfg.get("dialogue_rate_limits") or _OFFLINE_CONFIG["dialogue_rate_limits"]
@@ -548,11 +548,11 @@ def audit_blueprint(
 
         if "dialogue" in s:
             warnings.append(
-                f"Shot #{idx}: unexpected field 'dialogue' — 你是不是想写 'dialogue_text'？（该字段会被服务端忽略）"
+                f"Shot #{idx}: unexpected field 'dialogue' — did you mean 'dialogue_text'? (ignored by server)"
             )
         if "speaker" in s:
             warnings.append(
-                f"Shot #{idx}: unexpected field 'speaker' — 你是不是想写 'dialogue_speaker'？（该字段会被服务端忽略）"
+                f"Shot #{idx}: unexpected field 'speaker' — did you mean 'dialogue_speaker'? (ignored by server)"
             )
 
         dialogue = str(s.get("dialogue_text") or "").strip()

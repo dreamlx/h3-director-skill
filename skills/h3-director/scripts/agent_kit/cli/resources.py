@@ -344,6 +344,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 "n": int(args.n),
                 "expected_updated_at": float(parent["updated_at"]),
             }
+            if getattr(args, "output_format", None) and args.output_format != "png":
+                payload["output_format"] = args.output_format
             if args.name is not None:
                 payload["name"] = args.name
             if args.prompt is not None:
@@ -489,6 +491,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 "target_format": args.format,
                 "ratio": ratio_val,
             }
+            if getattr(args, "output_format", None) and args.output_format != "png":
+                payload["output_format"] = args.output_format
             if raw_prompt_flag:
                 payload["raw_prompt"] = True
             if source_run_id:
@@ -1218,7 +1222,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed.add_argument("--raw-prompt", action="store_true", help="Unix passthrough mode (allows up to 16,000 chars and preserves exact whitespace/newlines).")
     ast_ed.add_argument("--refs", default=None, help="Comma-separated reference asset IDs or exact names.")
     ast_ed.add_argument("--format", choices=("standard", "turnaround_4view"), default="standard")
-    ast_ed.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ast_ed.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=1)
+    ast_ed.add_argument("--output-format", choices=("png", "jpeg", "webp"), default="png", help="Output image format (default: png).")
     ast_ed.add_argument("--ratio", default=None, help="Target ratio override (defaults to project ratio).")
     ast_ed.add_argument("--no-self", action="store_true", help="Do not prepend the target asset itself as primary image.")
     ast_ed.add_argument("--source-image-run-id", default=None, help="Edit from a specific succeeded candidate image_run_id of this asset instead of its current primary (incompatible with --no-self).")
@@ -1233,7 +1238,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_dp.add_argument("asset", help="Root character asset ID or exact name.")
     ast_dp.add_argument("--name", default=None)
     ast_dp.add_argument("--prompt", default=None)
-    ast_dp.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ast_dp.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=1)
+    ast_dp.add_argument("--output-format", choices=("png", "jpeg", "webp"), default="png", help="Output image format (default: png).")
     ast_dp.add_argument("--budget-usd", type=float, default=None)
     ast_dp.add_argument("--dry-run", action="store_true")
     ast_dp.add_argument("--wait", action="store_true")

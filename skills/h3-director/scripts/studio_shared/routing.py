@@ -36,6 +36,7 @@ def compute_shot_routing_advice(
     has_audio_ref: bool,
     has_ref_video: bool,
     first_frame_kind: str | None = None,
+    has_last_frame: bool = False,
     has_camera_motion: bool = False,
     camera_text: str = "",
     action_text: str = "",
@@ -108,6 +109,17 @@ def compute_shot_routing_advice(
             "reason_code": "first_frame_aspect_drifted",
             "reason_zh": "首帧比例与项目画幅偏差超过 3%，建议先执行 $0 裁切对齐或重绘同比例首帧后再用 i2v。",
             "has_conflict_with_current": mode != "i2v",
+            "blocked_switch_reasons": [],
+        }
+
+    # Priority 3.5: L2VA (last_frame only without first_frame) keeps i2v intentionally.
+    if mode == "i2v" and has_last_frame and first_frame_state == "absent":
+        return {
+            "recommended_mode": "i2v",
+            "confidence": "suggested",
+            "reason_code": "last_frame_only_l2va",
+            "reason_zh": "已绑定尾帧 (L2VA)，将由尾帧反推开场并保持 i2v 模式。",
+            "has_conflict_with_current": False,
             "blocked_switch_reasons": [],
         }
 

@@ -48,7 +48,7 @@ def get_offline_config(profiles_dir: Path | None = None) -> dict[str, Any]:
     pricing = policy.get("pricing_usd") or {}
     return {
         "official_limits": {
-            "duration_sec": list(official.get("duration_sec") or [5, 15]),
+            "duration_sec": list(official.get("duration_sec") or [4, 15]),
             "reference_images_max": int(official.get("reference_images_max") or 9),
         },
         "dialogue_rate_limits": get_dialogue_rate_limits(profiles_dir),

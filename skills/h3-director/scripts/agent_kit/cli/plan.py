@@ -358,7 +358,7 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
         title_override = str(args.title).strip() if args.title is not None else ""
         if target_pid == "new":
             create_payload: dict[str, Any] = {
-                "title": title_override or plan.get("project_title") or "未命名短片",
+                "title": title_override or plan.get("project_title") or "Untitled Short Film",
                 "style_preset": args.style or "none",
                 "ratio": args.ratio or "9:16",
             }
@@ -679,7 +679,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             replace_mode = eff_replace_mode
             if target_pid == "new":
                 create_payload: dict[str, Any] = {
-                    "title": args.title or "未命名短片",
+                    "title": args.title or "Untitled Short Film",
                     "raw_story": story_text or "",
                     "director_notes": args.director_notes or "",
                     "style_preset": args.style or "none",
@@ -811,7 +811,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     reserved_idem_key,
                     "unknown_submit" if has_billed_usage else "failed",
                     job_id=job_id,
-                    error_message=str(job.get("error_message") or "AI 拆镜失败"),
+                    error_message=str(job.get("error_message") or "AI storyboard planning failed"),
                 )
             if not has_billed_usage:
                 _cleanup_empty_shell(client, created_shell_pid)
@@ -822,7 +822,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "stage": job.get("stage"),
                 "stage_label": job.get("stage_label") or "",
                 "can_retry_pass2": bool(job.get("can_retry_pass2")),
-                "error_message": job.get("error_message") or "AI 拆镜失败",
+                "error_message": job.get("error_message") or "AI storyboard planning failed",
                 "usage_summary": usage_summary,
             }
             retry_hint = f" (run `studio plan --retry-pass2 {job_id}`)" if fail_out["can_retry_pass2"] else ""

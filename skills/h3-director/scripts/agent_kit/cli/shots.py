@@ -59,6 +59,8 @@ def cmd_patch_shot(args: argparse.Namespace) -> int:
         "audio_en": args.audio,
         "music_en": args.music,
         "mode": args.mode,
+        "style_override_mode": getattr(args, "style_override", None),
+        "style_override_en": getattr(args, "style_override_en", None),
     }
     for col, val in field_flags.items():
         if val is not None:
@@ -343,6 +345,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
     seed_arg = getattr(args, "seed", None)
     turnaround_json_arg = getattr(args, "turnaround_json", None)
     n_arg = getattr(args, "n", None)
+    output_format_arg = str(getattr(args, "output_format", None) or "png").strip().lower()
     purpose_arg = getattr(args, "purpose", None)
     wait_flag = bool(getattr(args, "wait", False))
     poll_sec = float(getattr(args, "poll_sec", 2.0))
@@ -362,6 +365,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
     use_legacy_sync = (
         n_arg is None
         and purpose_arg is None
+        and output_format_arg == "png"
         and not wait_flag
         and (turnaround_spec is not None or prompt_arg is not None or seed_arg is not None)
     )
@@ -463,6 +467,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 job_payload["prompt_en"] = prompt_arg
             if raw_prompt_flag:
                 job_payload["raw_prompt"] = True
+            if getattr(args, "output_format", None) and args.output_format != "png":
+                job_payload["output_format"] = args.output_format
             if seed_arg is not None:
                 job_payload["seed"] = int(seed_arg)
 
@@ -472,6 +478,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                     "name": a["name"],
                     "kind": a["kind"],
                     "n": eff_n,
+                    "output_format": output_format_arg,
                     "casting_purpose": eff_purpose,
                     "raw_prompt": raw_prompt_flag,
                     "pricing": pricing,
@@ -680,6 +687,8 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
             "prompt_override_en": args.prompt,
             "auto_switch_i2v": bool(args.switch_i2v),
         }
+        if getattr(args, "output_format", None) and args.output_format != "png":
+            payload["output_format"] = args.output_format
         if args.dry_run:
             out = {
                 "dry_run": True,
@@ -934,10 +943,18 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         pf = client.preflight_shot(shot_id, gen_payload)
         if not pf.get("ok"):
             pf_errors = pf.get("hard_errors") or pf.get("errors") or []
+            err_lines = []
+            for e in pf_errors:
+                if isinstance(e, dict):
+                    msg = e.get("message_en") or e.get("message") or str(e)
+                    code = e.get("code") or e.get("gate") or "error"
+                    err_lines.append(f"ERROR [{code}]: {msg}")
+                else:
+                    err_lines.append(f"ERROR: {e}")
             common._emit(
                 {"ok": False, "preflight": pf},
                 as_json=args.json,
-                text="Preflight failed:\n" + "\n".join(f"ERROR: {e}" for e in pf_errors),
+                text="Preflight failed:\n" + "\n".join(err_lines),
             )
             return 1
 
@@ -1421,6 +1438,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ps.add_argument("--audio", default=None)
     ps.add_argument("--music", default=None)
     ps.add_argument("--mode", choices=("r2v", "i2v", "t2v"), default=None)
+    ps.add_argument("--style-override", choices=("inherit", "none", "custom"), default=None, help="Per-shot style override mode.")
+    ps.add_argument("--style-override-en", default=None, help="English style fragment when --style-override custom.")
     ps.add_argument("--assets", default=None, help="Comma-separated asset names or IDs.")
     ps.add_argument(
         "--video-asset-ids",
@@ -1480,7 +1499,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ag.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: skip style anchor, dialect suffix, no_text_clause, casting recipe, and legacy stripping (requires --asset-id).")
     ag.add_argument("--seed", type=int, default=None, help="Optional fixed seed (single/missing mode only).")
     ag.add_argument("--turnaround-json", default=None, help="JSON file for 16:9 4-view turnaround generation (requires --asset-id).")
-    ag.add_argument("--n", type=int, choices=(1, 2, 4), default=None, help="Candidate count for async generate-jobs (1, 2, or 4; H3-Image only for n>1).")
+    ag.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=None, help="Candidate count for async generate-jobs (1..10; H3-Image only for n>1).")
+    ag.add_argument("--output-format", choices=("png", "jpeg", "webp"), default="png", help="Output image format (default: png).")
     ag.add_argument("--purpose", choices=("portrait", "full_body", "turnaround_4view"), default=None, help="Casting purpose recipe for async generate-jobs.")
     ag.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ag.add_argument("--wait", action="store_true", help="Poll submitted generate-jobs until terminal status or timeout.")
@@ -1495,7 +1515,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ck.add_argument("--slot", choices=("first_frame", "last_frame"), default="first_frame")
     ck.add_argument("--refs", default=None, help="Comma-separated 'asset_id_or_name:role' entries (roles: character|environment|prop|style).")
     ck.add_argument("--prompt", default=None, help="Optional static prompt override (English).")
-    ck.add_argument("--n", type=int, choices=(1, 2), default=1)
+    ck.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=1)
+    ck.add_argument("--output-format", choices=("png", "jpeg", "webp"), default="png", help="Output image format (default: png).")
     ck.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ck.add_argument("--switch-i2v", action="store_true", help="Auto-switch shot to i2v after keyframe succeeds (fails fast with 409 if audio/video bound).")
     ck.add_argument("--dry-run", action="store_true", help="Print sanitized request, target size, and cost estimate without calling paid API.")
