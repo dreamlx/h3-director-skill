@@ -519,6 +519,8 @@ class StudioLedger:
         state: str = "queued",
         error_message: str | None = None,
         budget_usd: float | None = None,
+        reuse_unbound_submission: bool = False,
+        expected_unbound_key: str | None = None,
     ) -> dict[str, Any]:
         """Record an image/vision operation estimate in image_operations (with optional unified video+image budget cap)."""
         p = pricing or {}
@@ -539,6 +541,24 @@ class StudioLedger:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            if reuse_unbound_submission:
+                pending = conn.execute(
+                    """
+                    SELECT * FROM image_operations
+                    WHERE project_id = ? AND target_type = ? AND target_id = ? AND target_slot IS ?
+                      AND operation = ?
+                      AND state IN ('submitting', 'unknown_submit') AND COALESCE(job_id, '') = ''
+                    ORDER BY created_at, idempotency_key LIMIT 1
+                    """,
+                    (project_id, target_type, target_id, target_slot, "generate" if operation == "generate_sync" else operation),
+                ).fetchone()
+                if expected_unbound_key is not None and (
+                    pending is None or pending["idempotency_key"] != expected_unbound_key
+                ):
+                    raise LedgerError("The supplied key does not match an unconfirmed submission for this operation and target.")
+                if pending is not None:
+                    conn.execute("COMMIT")
+                    return dict(pending)
             if budget_micro is not None:
                 c_placeholders = ",".join("?" for _ in LEDGER_COMMITTED_STATES)
                 vid_row = conn.execute(
@@ -623,6 +643,7 @@ class StudioLedger:
         *,
         job_id: str | None = None,
         error_message: str | None = None,
+        only_unbound: bool = False,
     ) -> None:
         now = time.time()
         conn = self._connect()
@@ -633,18 +654,18 @@ class StudioLedger:
                     """
                     UPDATE image_operations
                     SET state = ?, job_id = ?, error_message = ?, updated_at = ?
-                    WHERE idempotency_key = ?
+                    WHERE idempotency_key = ? AND (NOT ? OR COALESCE(job_id, '') = '')
                     """,
-                    (state, job_id, error_message[:400] if error_message else None, now, idempotency_key),
+                    (state, job_id, error_message[:400] if error_message else None, now, idempotency_key, only_unbound),
                 )
             else:
                 conn.execute(
                     """
                     UPDATE image_operations
                     SET state = ?, error_message = ?, updated_at = ?
-                    WHERE idempotency_key = ?
+                    WHERE idempotency_key = ? AND (NOT ? OR COALESCE(job_id, '') = '')
                     """,
-                    (state, error_message[:400] if error_message else None, now, idempotency_key),
+                    (state, error_message[:400] if error_message else None, now, idempotency_key, only_unbound),
                 )
             conn.execute("COMMIT")
         except Exception:
@@ -653,6 +674,59 @@ class StudioLedger:
             except Exception:
                 pass
             raise
+        finally:
+            conn.close()
+
+    def pending_image_asset_ids(self, project_id: str) -> set[str]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT target_id FROM image_operations
+                WHERE project_id = ? AND target_type = 'asset' AND target_slot IS NULL
+                  AND operation = 'generate'
+                  AND state IN ('submitting', 'unknown_submit') AND COALESCE(job_id, '') = ''
+                """,
+                (project_id,),
+            )
+            return {row["target_id"] for row in rows}
+        finally:
+            conn.close()
+
+    def get_image_operation_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM image_operations WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def reconcile_image_job(
+        self, job: dict[str, Any], *, idempotency_key: str | None = None, resumed: bool = False,
+    ) -> None:
+        job_id, state = job.get("job_id"), job.get("status")
+        if not isinstance(job_id, str) or not job_id or not isinstance(state, str) or not state:
+            return
+        error = job.get("error_message")
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                UPDATE image_operations
+                SET job_id = ?, state = ?, error_message = ?, updated_at = ?
+                WHERE (job_id = ? OR (idempotency_key = ? AND COALESCE(job_id, '') = ''))
+                  AND (COALESCE(job_id, '') = '' OR state NOT IN ('succeeded', 'failed') OR state = ?)
+                  AND (state != 'partial' OR ? NOT IN ('failed', 'unknown_submit', 'download_failed'))
+                  AND (
+                    ? OR state NOT IN ('partial', 'download_failed', 'unknown_submit')
+                    OR COALESCE(job_id, '') = '' OR ? NOT IN ('queued', 'submitting', 'running', 'downloading')
+                  )
+                """,
+                (
+                    job_id, state, str(error)[:400] if error else None, time.time(), job_id, idempotency_key,
+                    state, state, resumed, state,
+                ),
+            )
         finally:
             conn.close()
 

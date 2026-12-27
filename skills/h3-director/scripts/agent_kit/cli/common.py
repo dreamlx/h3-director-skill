@@ -7,7 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Literal
 
 from agent_kit.client import StudioClient, StudioClientError
 from agent_kit.ledger import StudioLedger, compute_namespace, ledger_db_path
@@ -21,7 +21,8 @@ TERMINAL_RUN_STATES = VIDEO_WAIT_STOP_STATUSES
 INFLIGHT_RUN_STATES = frozenset(VIDEO_INFLIGHT_STATUSES)
 RECOVERY_RUN_STATES = frozenset(VIDEO_RECOVERY_STATUSES)
 TERMINAL_IMAGE_JOB_STATES = frozenset({"succeeded", "partial", "failed", "download_failed", "unknown_submit"})
-INFLIGHT_IMAGE_JOB_STATES = frozenset({"queued", "submitting", "downloading"})
+INFLIGHT_IMAGE_JOB_STATES = frozenset({"queued", "submitting", "running", "downloading"})
+IMAGE_JOB_WAIT_SEC = 660.0
 
 ALLOWED_SHOT_PATCH_FIELDS = frozenset(
     {
@@ -237,11 +238,41 @@ def _ensure_cached_video(client: StudioClient, args: argparse.Namespace, project
     return client.download_studio_media(video_url, dest, verify_video=True)
 
 
+def get_image_api_mode(client: StudioClient, config: dict[str, Any] | None = None) -> Literal["v1", "v2"]:
+    config = client.config() if config is None else config
+    pricing = config.get("image_pricing")
+    # Older Studio servers do not publish the protocol in /api/config.
+    return "v2" if isinstance(pricing, dict) and pricing.get("image_api_mode") == "v2" else "v1"
+
+
+def resolve_asset_image_model(
+    client: StudioClient, asset: dict[str, Any], requested_model: str | None, config: dict[str, Any],
+) -> str:
+    """Mirror registered-model precedence and ask Studio to resolve a preset or server default."""
+    models = config.get("image_models")
+    registry = {
+        entry["id"] for entry in models if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    } if isinstance(models, list) else set()
+    known = registry or {"MiniMax-H3-Image", "z-image-turbo", "chroma1-hd"}
+    for candidate in (requested_model, asset.get("image_model")):
+        if isinstance(candidate, str) and candidate.strip() in known:
+            return candidate.strip()
+    if registry:
+        preview = client.compile_preview_asset(
+            asset["id"], {"model": requested_model} if requested_model else {},
+        )
+        resolved = preview.get("model")
+        if isinstance(resolved, str) and resolved in registry:
+            return resolved
+        raise StudioClientError("Studio did not return a registered image model in its preview.")
+    return "MiniMax-H3-Image"
+
+
 def poll_image_job(
     client: StudioClient,
     job_id: str,
     *,
-    timeout_sec: float = 180.0,
+    timeout_sec: float = IMAGE_JOB_WAIT_SEC,
     poll_sec: float = 2.0,
     initial_job: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -300,6 +331,159 @@ def _resolve_prompt_arg(prompt: str | None, prompt_file: str | None) -> str | No
         raise StudioClientError(f"--prompt-file must be valid UTF-8: {exc}") from exc
 
 
+def image_job_lookup_command(idempotency_key: str) -> str:
+    import shlex
+
+    return f"studio image-job status --idempotency-key {shlex.quote(idempotency_key)}"
+
+
+def recover_unbound_image_job(
+    client: StudioClient,
+    ledger: StudioLedger,
+    idempotency_key: str,
+    *,
+    expected_intent: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    try:
+        job = client.get_image_job_by_key(idempotency_key)
+    except StudioClientError as exc:
+        if exc.status_code != 404:
+            raise
+        raise StudioClientError(
+            f"Image submission is still unconfirmed (key={idempotency_key}). "
+            f"Check Studio and upstream billing, then run `{image_job_lookup_command(idempotency_key)}`. "
+            "No new paid request was made.",
+            status_code=404,
+            uncertain_submit=True,
+            code="image_job_receipt_unconfirmed",
+            context={"idempotency_key": idempotency_key},
+        ) from exc
+    if expected_intent is None:
+        expected_intent = ledger.get_image_operation_by_key(idempotency_key)
+    if not _usable_image_receipt(job) or (expected_intent is not None and not _matches_image_receipt(job, expected_intent)):
+        raise StudioClientError(
+            f"Image job lookup did not return a usable receipt. Check `{image_job_lookup_command(idempotency_key)}`.",
+            uncertain_submit=True,
+            code="image_job_receipt_unconfirmed",
+            context={"idempotency_key": idempotency_key},
+        )
+    ledger.reconcile_image_job(job, idempotency_key=idempotency_key)
+    return job
+
+
+def image_retry_key(args: argparse.Namespace) -> str | None:
+    key = getattr(args, "idempotency_key", None)
+    if key is not None and (not key.strip() or getattr(args, "dry_run", False)):
+        raise StudioClientError("--idempotency-key requires the original key and cannot be used with --dry-run.")
+    return key
+
+
+def _usable_image_receipt(job: Any) -> bool:
+    return (
+        isinstance(job, dict)
+        and isinstance(job.get("job_id"), str) and bool(job["job_id"].strip())
+        and isinstance(job.get("status"), str)
+        and job["status"] in TERMINAL_IMAGE_JOB_STATES | INFLIGHT_IMAGE_JOB_STATES
+    )
+
+
+def _matches_image_receipt(job: dict[str, Any], intent: dict[str, Any]) -> bool:
+    derive = intent["operation"] == "derive_portrait"
+    if derive:
+        if not job.get("target_id") or job.get("target_id") == intent["target_id"]:
+            return False
+        if job.get("derived_asset_id", job["target_id"]) != job["target_id"]:
+            return False
+    elif job.get("parent_asset_id"):
+        return False
+    return (
+        job.get("project_id") == intent["project_id"]
+        and job.get("operation") == ("edit" if derive else intent["operation"])
+        and job.get("target_type") == intent["target_type"]
+        and job.get("parent_asset_id" if derive else "target_id") == intent["target_id"]
+        and job.get("target_slot") == intent["target_slot"]
+    )
+
+
+def submit_cli_image_job(
+    client: StudioClient,
+    ledger: StudioLedger,
+    args: argparse.Namespace,
+    *,
+    project_id: str,
+    target_type: str,
+    target_id: str,
+    operation: str,
+    target_slot: str | None = None,
+    payload: dict[str, Any],
+    pricing: dict[str, Any],
+    submit: Callable[[dict[str, Any]], dict[str, Any]],
+    retry_command: tuple[str, ...],
+) -> dict[str, Any]:
+    """Reserve one paid intent, recover its old receipt, or explicitly submit the same key."""
+    import hashlib
+    import re
+    import shlex
+
+    receipt_key = image_retry_key(args)
+    body = {key: value for key, value in payload.items() if key != "idempotency_key"}
+    encoded = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()[:24]
+    key = receipt_key or f"{payload['idempotency_key']}.d{digest}"
+    intent = ledger.record_image_operation(
+        project_id=project_id, target_type=target_type, target_id=target_id, target_slot=target_slot,
+        operation=operation, idempotency_key=key, requested_n=int(payload["n"]),
+        pricing=pricing, state="submitting", budget_usd=getattr(args, "budget_usd", None),
+        reuse_unbound_submission=True, expected_unbound_key=receipt_key,
+    )
+    if receipt_key is not None or intent["idempotency_key"] != key:
+        key = intent["idempotency_key"]
+        try:
+            job = recover_unbound_image_job(client, ledger, key, expected_intent=intent)
+        except StudioClientError as exc:
+            if exc.status_code != 404 or exc.code != "image_job_receipt_unconfirmed":
+                raise
+            if receipt_key is None:
+                command = shlex.join((*retry_command, "--idempotency-key", key))
+                raise StudioClientError(
+                    f"{exc} After confirming the original request did not reach Studio, "
+                    f"repeat `{command}` with the original flags.",
+                    status_code=404, uncertain_submit=True, code=exc.code, context=exc.context,
+                ) from exc
+            stored_digest = re.search(r"\.d([0-9a-f]{24})$", key)
+            if int(payload["n"]) != intent["requested_n"] or (stored_digest and stored_digest[1] != digest):
+                raise StudioClientError(
+                    "The original flags or target version do not match this key. "
+                    f"Check `{image_job_lookup_command(key)}` without resubmitting.",
+                    code="image_job_intent_mismatch", context={"idempotency_key": key},
+                ) from exc
+        else:
+            return {**job, "recovered": True}
+
+    try:
+        job = submit({**body, "idempotency_key": key})
+        if not _usable_image_receipt(job):
+            raise StudioClientError("Studio did not return a usable image job receipt.", uncertain_submit=True)
+    except StudioClientError as exc:
+        uncertain = exc.uncertain_submit or exc.status_code in (None, 408) or exc.status_code >= 500
+        if receipt_key is None or uncertain:
+            ledger.update_image_operation_status(
+                key, "unknown_submit" if uncertain else "failed", error_message=str(exc), only_unbound=True,
+            )
+        if not uncertain:
+            raise
+        raise StudioClientError(
+            f"Image submission UNCERTAIN (key={key}). DO NOT automatically retry! "
+            f"Check `{image_job_lookup_command(key)}` before retrying. {exc}",
+            status_code=exc.status_code, uncertain_submit=True, code=exc.code,
+            context={**(exc.context or {}), "idempotency_key": key},
+        ) from exc
+    ledger.update_image_operation_status(
+        key, job["status"], job_id=job["job_id"], error_message=job.get("error_message"), only_unbound=True,
+    )
+    return job
+
+
 def format_image_job_summary_lines(job: dict[str, Any]) -> list[str]:
     jid = job.get("job_id") or job.get("id") or "?"
     status = job.get("status") or "unknown"
@@ -315,6 +499,10 @@ def format_image_job_summary_lines(job: dict[str, Any]) -> list[str]:
         lines.append(
             "  CRITICAL: job is unknown_submit — DO NOT automatically retry! Verify upstream status/billing manually first."
         )
+    if job.get("can_resume"):
+        lines.append(f"  Resume the existing task ($0): studio image-job resume {jid}")
+    if status == "unknown_submit" and job.get("generation_blocked"):
+        lines.append(f"  After checking billing: studio image-job abandon {jid} --confirm-billing-checked")
     res = job.get("result")
     if isinstance(res, dict):
         if res.get("image_run_ids"):

@@ -331,14 +331,17 @@ def cmd_asset(args: argparse.Namespace) -> int:
             return 0
 
         if action == "derive-portrait":
+            common.image_retry_key(args)
             proj = client.get_project(args.project)
             parent = common._find_asset(proj, args.asset)
             if parent.get("kind") != "character":
                 raise StudioClientError("derive-portrait only supports character root assets.")
             if parent.get("is_derived_portrait"):
                 raise StudioClientError("Refusing nested derivation: target asset is already a derived portrait.")
-            pricing = estimate_image_operation_cost("edit", n=int(args.n), ref_image_count=1)
-            idem_key = f"cli-derive-{parent['id']}-{uuid.uuid4().hex[:12]}"
+            pricing = estimate_image_operation_cost(
+                "edit", n=int(args.n), ref_image_count=1, image_api_mode=common.get_image_api_mode(client),
+            )
+            idem_key = f"cli-derive-{uuid.uuid4().hex[:12]}"
             payload: dict[str, Any] = {
                 "idempotency_key": idem_key,
                 "n": int(args.n),
@@ -368,47 +371,13 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 return 0
 
             ledger = common.get_ledger(args)
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(parent["id"]),
-                operation="derive_portrait",
-                idempotency_key=idem_key,
-                requested_n=int(args.n),
-                pricing=pricing,
-                state="submitting",
-                budget_usd=getattr(args, "budget_usd", None),
+            resp = common.submit_cli_image_job(
+                client, ledger, args, project_id=proj["id"], target_type="asset",
+                target_id=str(parent["id"]), operation="derive_portrait", payload=payload, pricing=pricing,
+                submit=lambda body: client.derive_portrait(parent["id"], body),
+                retry_command=("studio", "asset", "derive-portrait", proj["id"], parent["id"]),
             )
-            try:
-                resp = client.derive_portrait(parent["id"], payload)
-            except StudioClientError as exc:
-                if exc.uncertain_submit:
-                    ledger.update_image_operation_status(
-                        idem_key, "unknown_submit", error_message=str(exc)
-                    )
-                    raise StudioClientError(
-                        f"Asset derive-portrait submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
-                        status_code=exc.status_code,
-                        uncertain_submit=True,
-                        code=exc.code,
-                        context=exc.context,
-                    ) from exc
-                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
-                raise
-
-            job_id = str(resp.get("job_id") or "")
-            eff_pricing = resp.get("pricing") or pricing
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(resp.get("derived_asset_id") or parent["id"]),
-                operation="derive_portrait",
-                idempotency_key=idem_key,
-                requested_n=int(args.n),
-                pricing=eff_pricing,
-                job_id=job_id or None,
-                state=str(resp.get("status") or "queued"),
-            )
+            job_id = resp["job_id"]
             if args.wait and job_id:
                 final_job, timed_out = common.poll_image_job(
                     client,
@@ -417,16 +386,18 @@ def cmd_asset(args: argparse.Namespace) -> int:
                     poll_sec=float(args.poll_sec),
                     initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
                 )
+                ledger.reconcile_image_job(final_job)
                 if timed_out:
-                    ledger.update_image_operation_status(idem_key, "unknown_submit", job_id=job_id)
                     common._emit(
                         {**final_job, "derived_asset_id": resp.get("derived_asset_id"), "timed_out": True},
                         as_json=args.json,
                         text=f"Derive portrait job {job_id} timed out; check `studio image-job status {job_id}`.",
                     )
                     return 1
-                ledger.update_image_operation_status(idem_key, str(final_job.get("status") or "failed"), job_id=job_id)
-                out_done = {**final_job, "derived_asset_id": resp.get("derived_asset_id"), "parent_asset_id": parent["id"]}
+                out_done = {
+                    **final_job, "derived_asset_id": resp.get("derived_asset_id"), "parent_asset_id": parent["id"],
+                    **({"recovered": True} if resp.get("recovered") else {}),
+                }
                 common._emit(
                     out_done,
                     as_json=args.json,
@@ -436,11 +407,13 @@ def cmd_asset(args: argparse.Namespace) -> int:
             common._emit(
                 resp,
                 as_json=args.json,
-                text=f"Queued derive-portrait job {job_id} for {parent['id']} -> {resp.get('derived_asset_id')} (n={args.n}).",
+                text=f"{'Recovered' if resp.get('recovered') else 'Queued'} derive-portrait job {job_id} "
+                     f"for {parent['id']} -> {resp.get('derived_asset_id')} (n={args.n}).",
             )
-            return 0
+            return 1 if resp.get("status") in ("failed", "unknown_submit", "download_failed") else 0
 
         if action == "edit":
+            common.image_retry_key(args)
             resolved_prompt = common._resolve_prompt_arg(
                 getattr(args, "prompt", None), getattr(args, "prompt_file", None)
             )
@@ -478,9 +451,10 @@ def cmd_asset(args: argparse.Namespace) -> int:
                     ordered_ids.append(rid)
             ratio_val = args.ratio or proj.get("ratio")
             pricing = estimate_image_operation_cost(
-                "edit", n=int(args.n), ref_image_count=len(ordered_ids)
+                "edit", n=int(args.n), ref_image_count=len(ordered_ids),
+                image_api_mode=common.get_image_api_mode(client),
             )
-            idem_key = f"cli-edit-{target['id']}-{uuid.uuid4().hex[:12]}"
+            idem_key = f"cli-edit-{uuid.uuid4().hex[:12]}"
             payload: dict[str, Any] = {
                 "idempotency_key": idem_key,
                 "prompt_en": resolved_prompt,
@@ -536,47 +510,14 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 return 0
 
             ledger = common.get_ledger(args)
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(target["id"]),
-                operation="edit",
-                idempotency_key=idem_key,
-                requested_n=int(args.n),
-                pricing=pricing,
-                state="submitting",
-                budget_usd=getattr(args, "budget_usd", None),
+            resp = common.submit_cli_image_job(
+                client, ledger, args, project_id=proj["id"], target_type="asset",
+                target_id=str(target["id"]), operation="edit", payload=payload, pricing=pricing,
+                submit=lambda body: client.submit_asset_edit_image(target["id"], body),
+                retry_command=("studio", "asset", "edit", proj["id"], target["id"]),
             )
-            try:
-                resp = client.submit_asset_edit_image(target["id"], payload)
-            except StudioClientError as exc:
-                if exc.uncertain_submit:
-                    ledger.update_image_operation_status(
-                        idem_key, "unknown_submit", error_message=str(exc)
-                    )
-                    raise StudioClientError(
-                        f"Asset edit submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
-                        status_code=exc.status_code,
-                        uncertain_submit=True,
-                        code=exc.code,
-                        context=exc.context,
-                    ) from exc
-                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
-                raise
-
-            job_id = str(resp.get("job_id") or "")
+            job_id = resp["job_id"]
             eff_pricing = resp.get("pricing") or pricing
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(target["id"]),
-                operation="edit",
-                idempotency_key=idem_key,
-                requested_n=int(args.n),
-                pricing=eff_pricing,
-                job_id=job_id or None,
-                state=str(resp.get("status") or "queued"),
-            )
             if args.wait and job_id:
                 final_job, timed_out = common.poll_image_job(
                     client,
@@ -585,10 +526,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
                     poll_sec=float(args.poll_sec),
                     initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
                 )
+                ledger.reconcile_image_job(final_job)
                 if timed_out:
-                    ledger.update_image_operation_status(
-                        idem_key, str(final_job.get("status") or "queued"), job_id=job_id
-                    )
                     out_to = {
                         "ok": False,
                         "timed_out": True,
@@ -603,12 +542,6 @@ def cmd_asset(args: argparse.Namespace) -> int:
                         text=f"WAIT TIMEOUT for edit job {job_id} (NOT resubmitted). Check `studio image-job status {job_id}`.",
                     )
                     return 1
-                ledger.update_image_operation_status(
-                    idem_key,
-                    str(final_job.get("status") or "failed"),
-                    job_id=job_id,
-                    error_message=final_job.get("error_message"),
-                )
                 lines = [
                     *common.format_image_job_summary_lines(final_job),
                     f"  {common.format_pricing_note(eff_pricing)}",
@@ -621,11 +554,11 @@ def cmd_asset(args: argparse.Namespace) -> int:
                 return 0 if final_job.get("status") in ("succeeded", "partial") else 1
 
             lines = [
-                f"Submitted edit job {job_id} (status={resp.get('status')}) {common.format_pricing_note(eff_pricing)}.",
+                f"{'Recovered' if resp.get('recovered') else 'Submitted'} edit job {job_id} (status={resp.get('status')}) {common.format_pricing_note(eff_pricing)}.",
                 f"Poll with: studio image-job wait {job_id}",
             ]
             common._emit(resp, as_json=args.json, text="\n".join(lines))
-            return 0 if resp.get("status") != "unknown_submit" else 1
+            return 1 if resp.get("status") in ("failed", "unknown_submit", "download_failed") else 0
 
         if action == "inspect-vision":
             proj = client.get_project(args.project)
@@ -1217,6 +1150,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v1/images/edits image edit job (supports multi-ref & --dry-run).")
     ast_ed.add_argument("project")
     ast_ed.add_argument("asset", help="Target asset ID or exact name.")
+    ast_ed.add_argument("--idempotency-key", help="Recover an unconfirmed edit using its original key and flags.")
     ast_ed.add_argument("--prompt", default=None, help="Edit instruction prompt (mutually exclusive with --prompt-file).")
     ast_ed.add_argument("--prompt-file", default=None, help="Read edit prompt from a UTF-8 file (mutually exclusive with --prompt).")
     ast_ed.add_argument("--raw-prompt", action="store_true", help="Unix passthrough mode (allows up to 16,000 chars and preserves exact whitespace/newlines).")
@@ -1231,11 +1165,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_ed.add_argument("--dry-run", action="store_true", help="Print sanitized request and cost estimate without calling paid API.")
     ast_ed.add_argument("--wait", action="store_true", help="Poll image job until terminal status or timeout.")
     ast_ed.add_argument("--poll-sec", type=float, default=2.0)
-    ast_ed.add_argument("--timeout-sec", type=float, default=180.0)
+    ast_ed.add_argument("--timeout-sec", type=float, default=common.IMAGE_JOB_WAIT_SEC)
 
     ast_dp = ast_sub.add_parser("derive-portrait", parents=[parent], help="Derive a close-up portrait child asset from a root character anchor (INV-28).")
     ast_dp.add_argument("project")
     ast_dp.add_argument("asset", help="Root character asset ID or exact name.")
+    ast_dp.add_argument("--idempotency-key", help="Recover an unconfirmed portrait derivation using its original key and flags.")
     ast_dp.add_argument("--name", default=None)
     ast_dp.add_argument("--prompt", default=None)
     ast_dp.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=1)
@@ -1244,7 +1179,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_dp.add_argument("--dry-run", action="store_true")
     ast_dp.add_argument("--wait", action="store_true")
     ast_dp.add_argument("--poll-sec", type=float, default=2.0)
-    ast_dp.add_argument("--timeout-sec", type=float, default=180.0)
+    ast_dp.add_argument("--timeout-sec", type=float, default=common.IMAGE_JOB_WAIT_SEC)
 
     ast_ins = ast_sub.add_parser("inspect", parents=[parent], help="$0 download primary or candidate images locally (optional FFmpeg contact sheet).")
     ast_ins.add_argument("project")

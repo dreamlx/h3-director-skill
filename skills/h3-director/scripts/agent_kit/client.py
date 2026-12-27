@@ -822,6 +822,27 @@ class StudioClient:
             require_auth=True,
         )
 
+    def get_image_job_by_key(self, idempotency_key: str) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
+        query = urlencode({"key": idempotency_key})
+        return self._request_json("GET", f"/api/image-jobs/by-key?{query}", require_auth=True)
+
+    def resume_image_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/image-jobs/{self._seg(job_id, 'job_id')}/resume",
+            require_auth=True,
+        )
+
+    def abandon_image_job(self, job_id: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/image-jobs/{self._seg(job_id, 'job_id')}/abandon",
+            json_body={"confirm_billing_checked": True},
+            require_auth=True,
+        )
+
     def submit_asset_generate_job(self, asset_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request_json(
             "POST",

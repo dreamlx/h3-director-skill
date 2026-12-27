@@ -348,8 +348,11 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
     output_format_arg = str(getattr(args, "output_format", None) or "png").strip().lower()
     purpose_arg = getattr(args, "purpose", None)
     wait_flag = bool(getattr(args, "wait", False))
+    receipt_key = common.image_retry_key(args)
+    if receipt_key is not None and (not args.asset_id or args.all):
+        raise StudioClientError("Recovering an existing key requires --asset-id and cannot use --all or --dry-run.")
     poll_sec = float(getattr(args, "poll_sec", 2.0))
-    timeout_sec = float(getattr(args, "timeout_sec", 180.0))
+    timeout_sec = float(getattr(args, "timeout_sec", common.IMAGE_JOB_WAIT_SEC))
 
     if args.all and (turnaround_json_arg or prompt_arg is not None or seed_arg is not None or raw_prompt_flag):
         raise StudioClientError("Cannot combine --all with --turnaround-json, --prompt, --prompt-file, --raw-prompt, or --seed.")
@@ -360,22 +363,30 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
 
     turnaround_spec: dict[str, Any] | None = None
     if turnaround_json_arg:
+        if purpose_arg not in (None, "turnaround_4view"):
+            raise StudioClientError("--turnaround-json requires --purpose turnaround_4view when --purpose is set.")
         turnaround_spec = common._load_json_object_file(turnaround_json_arg, "--turnaround-json")
 
-    use_legacy_sync = (
-        n_arg is None
-        and purpose_arg is None
-        and output_format_arg == "png"
-        and not wait_flag
+    legacy_sync_options = (
+        n_arg is None and purpose_arg is None and output_format_arg == "png" and not wait_flag
+        and getattr(args, "apply_policy", None) is None and receipt_key is None
         and (turnaround_spec is not None or prompt_arg is not None or seed_arg is not None)
     )
     eff_n = int(n_arg) if n_arg is not None else 1
     eff_purpose = purpose_arg or ("turnaround_4view" if turnaround_spec is not None else "portrait")
-    pricing = estimate_image_operation_cost("generate", n=eff_n)
+    apply_policy = getattr(args, "apply_policy", None)
+    if eff_purpose == "turnaround_4view":
+        if apply_policy not in (None, "replace_if_unmodified"):
+            raise StudioClientError("Four-view turnarounds require --apply-policy replace_if_unmodified.")
+        apply_policy = "replace_if_unmodified"
+    apply_policy = apply_policy or "auto_if_empty"
+    if apply_policy == "replace_if_unmodified" and not args.asset_id:
+        raise StudioClientError("Replacing the primary image requires an explicit --asset-id.")
 
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         anchors = [a for a in (proj.get("assets") or []) if a["kind"] in ("character", "environment")]
+        ledger = common.get_ledger(args)
         if args.asset_id:
             found = common._find_asset(proj, args.asset_id)
             if found.get("kind") not in ("character", "environment"):
@@ -384,79 +395,36 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 )
             targets = [found]
         elif not args.all:
-            targets = [a for a in anchors if not a.get("file_exists")]
+            pending_ids = ledger.pending_image_asset_ids(proj["id"]) if not args.dry_run else set()
+            targets = [a for a in anchors if not a.get("file_exists") or a["id"] in pending_ids]
         else:
             targets = anchors
 
-        if use_legacy_sync:
-            results = []
-            for a in targets:
-                payload: dict[str, Any] = {}
-                if turnaround_spec is not None:
-                    payload["turnaround_4view"] = turnaround_spec
-                    payload["model"] = args.model or "MiniMax-H3-Image"
-                elif args.model:
-                    payload["model"] = args.model
-                if prompt_arg is not None:
-                    payload["prompt_en"] = prompt_arg
-                if raw_prompt_flag:
-                    payload["raw_prompt"] = True
-                if seed_arg is not None:
-                    payload["seed"] = int(seed_arg)
-                if args.dry_run:
-                    entry: dict[str, Any] = {
-                        "asset_id": a["id"],
-                        "name": a["name"],
-                        "kind": a["kind"],
-                        "asset_format": "turnaround_4view" if turnaround_spec is not None else a.get("asset_format"),
-                        "raw_prompt": raw_prompt_flag,
-                        "dry_run": True,
-                    }
-                    preview_body = {k: v for k, v in payload.items() if k != "seed"}
-                    _enrich_asset_dry_run_preview(client, a["id"], preview_body, raw_prompt_flag, entry)
-                    results.append(entry)
-                    continue
-                updated = client.generate_asset(a["id"], payload)
-                run = updated.get("current_image_run") or {}
-                results.append(
-                    {
-                        "asset_id": updated["id"],
-                        "name": updated["name"],
-                        "image_model": updated.get("image_model"),
-                        "asset_format": updated.get("asset_format"),
-                        "elapsed_sec": updated.get("elapsed_sec"),
-                        "effective_params": run.get("effective_params"),
-                        "image_url": updated.get("image_url"),
-                    }
-                )
-            tip = "Tip: Do NOT chain-edit H3-Image anchors >10 times or reuse the same seed for i2i."
-            common._emit(
-                {"project_id": args.project, "generated": results, "tip": tip},
-                as_json=args.json,
-                text="\n".join(
-                    [f"Generated/planned {len(results)} asset(s):"]
-                    + [
-                        f"  - {r['name']} ({r['asset_id']}): {r.get('image_model', 'dry-run')} [{r.get('asset_format') or 'standard'}] {r.get('elapsed_sec', '')}"
-                        for r in results
-                    ]
-                    + [tip]
-                ),
-            )
-            return 0
-
-        # v0.6.0 async generate-jobs path
-        ledger = common.get_ledger(args)
+        image_config = client.config() if targets else {}
+        image_api_mode = common.get_image_api_mode(client, image_config)
         jobs_out: list[dict[str, Any]] = []
         has_error = False
         stopped_unknown_submit = False
         for a in targets:
-            idem_key = f"cli-agen-{a['id']}-{uuid.uuid4().hex[:12]}"
+            requested_model = args.model or ("MiniMax-H3-Image" if turnaround_spec is not None else None)
+            image_model = common.resolve_asset_image_model(client, a, requested_model, image_config)
+            legacy_sync = legacy_sync_options and image_model != "MiniMax-H3-Image"
+            pricing = estimate_image_operation_cost(
+                "generate", n=eff_n,
+                image_api_mode=image_api_mode if image_model == "MiniMax-H3-Image" else "v1",
+            )
+            idem_key = receipt_key or f"cli-agen-{uuid.uuid4().hex[:12]}"
             job_payload: dict[str, Any] = {
                 "idempotency_key": idem_key,
                 "n": eff_n,
                 "casting_purpose": eff_purpose,
+                "apply_policy": apply_policy,
             }
-            if a.get("updated_at") is not None:
+            if apply_policy == "replace_if_unmodified":
+                if a.get("updated_at") is None:
+                    raise StudioClientError(f"Asset '{a['id']}' has no version for primary replacement.")
+                job_payload["expected_asset_updated_at"] = float(a["updated_at"])
+            elif a.get("updated_at") is not None:
                 job_payload["expected_updated_at"] = float(a["updated_at"])
             if turnaround_spec is not None:
                 job_payload["turnaround_4view"] = turnaround_spec
@@ -467,8 +435,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 job_payload["prompt_en"] = prompt_arg
             if raw_prompt_flag:
                 job_payload["raw_prompt"] = True
-            if getattr(args, "output_format", None) and args.output_format != "png":
-                job_payload["output_format"] = args.output_format
+            if output_format_arg != "png":
+                job_payload["output_format"] = output_format_arg
             if seed_arg is not None:
                 job_payload["seed"] = int(seed_arg)
 
@@ -480,68 +448,75 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                     "n": eff_n,
                     "output_format": output_format_arg,
                     "casting_purpose": eff_purpose,
+                    "apply_policy": apply_policy,
+                    "asset_format": "turnaround_4view" if eff_purpose == "turnaround_4view" else a.get("asset_format"),
                     "raw_prompt": raw_prompt_flag,
                     "pricing": pricing,
                     "estimate_status": pricing.get("estimate_status"),
                     "dry_run": True,
                 }
-                preview_body: dict[str, Any] = {}
-                if turnaround_spec is not None:
-                    preview_body["turnaround_4view"] = turnaround_spec
-                    preview_body["model"] = args.model or "MiniMax-H3-Image"
-                elif args.model:
-                    preview_body["model"] = args.model
-                if prompt_arg is not None:
-                    preview_body["prompt_en"] = prompt_arg
-                if raw_prompt_flag:
-                    preview_body["raw_prompt"] = True
+                preview_body = {
+                    k: job_payload[k]
+                    for k in ("casting_purpose", "turnaround_4view", "model", "prompt_en", "raw_prompt", "seed")
+                    if k in job_payload
+                }
                 _enrich_asset_dry_run_preview(client, a["id"], preview_body, raw_prompt_flag, entry)
                 jobs_out.append(entry)
                 continue
 
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(a["id"]),
-                operation="generate",
-                idempotency_key=idem_key,
-                requested_n=eff_n,
-                pricing=pricing,
-                state="submitting",
-                budget_usd=getattr(args, "budget_usd", None),
-            )
-            try:
-                resp = client.submit_asset_generate_job(a["id"], job_payload)
-            except StudioClientError as exc:
-                if exc.uncertain_submit:
-                    ledger.update_image_operation_status(
-                        idem_key, "unknown_submit", error_message=str(exc)
+            if legacy_sync:
+                intent = ledger.record_image_operation(
+                    project_id=proj["id"], target_type="asset", target_id=str(a["id"]),
+                    operation="generate_sync", idempotency_key=idem_key, requested_n=eff_n,
+                    pricing=pricing, state="submitting", budget_usd=getattr(args, "budget_usd", None),
+                    reuse_unbound_submission=True,
+                )
+                if intent["idempotency_key"] != idem_key:
+                    resp = common.recover_unbound_image_job(
+                        client, ledger, intent["idempotency_key"], expected_intent=intent,
                     )
-                    raise StudioClientError(
-                        f"Asset generate-job submit UNCERTAIN for {a['id']} (key={idem_key}). "
-                        f"DO NOT automatically retry! {exc}",
-                        status_code=exc.status_code,
-                        uncertain_submit=True,
-                        code=exc.code,
-                        context=exc.context,
-                    ) from exc
-                ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
-                raise
+                    resp = {**resp, "recovered": True}
+                else:
+                    payload_fields = ("turnaround_4view", "model", "prompt_en", "raw_prompt", "seed")
+                    legacy_payload = {key: job_payload[key] for key in payload_fields if key in job_payload}
+                    try:
+                        updated = client.generate_asset(a["id"], legacy_payload)
+                    except StudioClientError as exc:
+                        uncertain = exc.uncertain_submit or exc.status_code in (None, 408) or exc.status_code >= 500
+                        ledger.update_image_operation_status(
+                            idem_key, "unknown_submit" if uncertain else "failed",
+                            error_message=str(exc), only_unbound=True,
+                        )
+                        if not uncertain:
+                            raise
+                        raise StudioClientError(
+                            f"Legacy asset generation submission UNCERTAIN for {a['id']}. Check Studio and upstream billing. {exc}",
+                            status_code=exc.status_code, uncertain_submit=True, code=exc.code, context=exc.context,
+                        ) from exc
+                    ledger.update_image_operation_status(idem_key, "succeeded", only_unbound=True)
+                    run = updated.get("current_image_run") or {}
+                    jobs_out.append({
+                        "asset_id": updated["id"],
+                        "name": updated["name"],
+                        "image_model": updated.get("image_model"),
+                        "asset_format": updated.get("asset_format"),
+                        "elapsed_sec": updated.get("elapsed_sec"),
+                        "effective_params": run.get("effective_params"),
+                        "image_url": updated.get("image_url"),
+                    })
+                    continue
+            else:
+                resp = common.submit_cli_image_job(
+                    client, ledger, args, project_id=proj["id"], target_type="asset", target_id=str(a["id"]),
+                    operation="generate", payload=job_payload, pricing=pricing,
+                    submit=lambda body: client.submit_asset_generate_job(a["id"], body),
+                    retry_command=("studio", "assets-gen", proj["id"], "--asset-id", a["id"]),
+                )
 
-            job_id = str(resp.get("job_id") or "")
+            job_id = resp["job_id"]
             eff_pricing = resp.get("pricing") or pricing
-            init_status = str(resp.get("status") or "queued")
-            ledger.record_image_operation(
-                project_id=proj["id"],
-                target_type="asset",
-                target_id=str(a["id"]),
-                operation="generate",
-                idempotency_key=idem_key,
-                requested_n=eff_n,
-                pricing=eff_pricing,
-                job_id=job_id or None,
-                state=init_status,
-            )
+            init_status = resp["status"]
+            recovered = bool(resp.get("recovered"))
 
             entry: dict[str, Any] = {
                 "asset_id": a["id"],
@@ -551,8 +526,10 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 "requested_n": eff_n,
                 "casting_purpose": eff_purpose,
                 "pricing": eff_pricing,
-                "poll_url": resp.get("poll_url"),
+                "poll_url": resp.get("poll_url") or f"/api/image-jobs/{job_id}",
             }
+            if recovered:
+                entry.update(resp, recovered=True)
             if wait_flag and job_id:
                 final_job, timed_out = common.poll_image_job(
                     client,
@@ -562,17 +539,12 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                     initial_job=resp if init_status in common.TERMINAL_IMAGE_JOB_STATES else None,
                 )
                 entry.update(final_job)
+                ledger.reconcile_image_job(final_job)
                 if timed_out:
                     entry["timed_out"] = True
                     has_error = True
-                    ledger.update_image_operation_status(
-                        idem_key, str(final_job.get("status") or "queued"), job_id=job_id
-                    )
                 else:
                     st = str(final_job.get("status") or "failed")
-                    ledger.update_image_operation_status(
-                        idem_key, st, job_id=job_id, error_message=final_job.get("error_message")
-                    )
                     if st == "unknown_submit":
                         has_error = True
                         stopped_unknown_submit = True
@@ -581,6 +553,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
             elif init_status == "unknown_submit":
                 has_error = True
                 stopped_unknown_submit = True
+            elif recovered and init_status in ("failed", "download_failed"):
+                has_error = True
 
             jobs_out.append(entry)
             if stopped_unknown_submit:
@@ -595,6 +569,8 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
                 f"size={item.get('provider_size') or '-'} estimate_status={item.get('estimate_status') or '-'} "
                 f"{common.format_pricing_note(item.get('pricing'))}"
             )
+        elif "job_id" not in item:
+            lines.append(f"  - {item['name']} ({item['asset_id']}): {item.get('image_model')} [{item.get('asset_format') or 'standard'}]")
         elif wait_flag or item.get("status") in common.TERMINAL_IMAGE_JOB_STATES:
             lines.append(f"  - {item['name']} ({item['asset_id']}):")
             for sub_line in common.format_image_job_summary_lines(item):
@@ -625,6 +601,7 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
 
 
 def cmd_compose_keyframe(args: argparse.Namespace) -> int:
+    common.image_retry_key(args)
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
         shot = common._find_shot(proj, str(args.shot))
@@ -675,9 +652,10 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
             )
 
         pricing = estimate_image_operation_cost(
-            "keyframe_compose", n=int(args.n), ref_image_count=eff_ref_count
+            "keyframe_compose", n=int(args.n), ref_image_count=eff_ref_count,
+            image_api_mode=common.get_image_api_mode(client),
         )
-        idem_key = f"cli-kf-{shot['id']}-{args.slot}-{uuid.uuid4().hex[:12]}"
+        idem_key = f"cli-kf-{uuid.uuid4().hex[:12]}"
         payload: dict[str, Any] = {
             "idempotency_key": idem_key,
             "slot": args.slot,
@@ -711,49 +689,14 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
             return 0
 
         ledger = common.get_ledger(args)
-        ledger.record_image_operation(
-            project_id=proj["id"],
-            target_type="shot_slot",
-            target_id=str(shot["id"]),
-            target_slot=args.slot,
-            operation="keyframe_compose",
-            idempotency_key=idem_key,
-            requested_n=int(args.n),
-            pricing=pricing,
-            state="submitting",
-            budget_usd=getattr(args, "budget_usd", None),
+        resp = common.submit_cli_image_job(
+            client, ledger, args, project_id=proj["id"], target_type="shot_slot", target_id=str(shot["id"]),
+            target_slot=args.slot, operation="keyframe_compose", payload=payload, pricing=pricing,
+            submit=lambda body: client.compose_shot_keyframe(shot["id"], body),
+            retry_command=("studio", "compose-keyframe", proj["id"], "--shot", shot["id"], "--slot", args.slot),
         )
-        try:
-            resp = client.compose_shot_keyframe(shot["id"], payload)
-        except StudioClientError as exc:
-            if exc.uncertain_submit:
-                ledger.update_image_operation_status(
-                    idem_key, "unknown_submit", error_message=str(exc)
-                )
-                raise StudioClientError(
-                    f"compose-keyframe submit UNCERTAIN (key={idem_key}). DO NOT automatically retry! {exc}",
-                    status_code=exc.status_code,
-                    uncertain_submit=True,
-                    code=exc.code,
-                    context=exc.context,
-                ) from exc
-            ledger.update_image_operation_status(idem_key, "failed", error_message=str(exc))
-            raise
-
-        job_id = str(resp.get("job_id") or "")
+        job_id = resp["job_id"]
         eff_pricing = resp.get("pricing") or pricing
-        ledger.record_image_operation(
-            project_id=proj["id"],
-            target_type="shot_slot",
-            target_id=str(shot["id"]),
-            target_slot=args.slot,
-            operation="keyframe_compose",
-            idempotency_key=idem_key,
-            requested_n=int(args.n),
-            pricing=eff_pricing,
-            job_id=job_id or None,
-            state=str(resp.get("status") or "queued"),
-        )
         if args.wait and job_id:
             final_job, timed_out = common.poll_image_job(
                 client,
@@ -762,10 +705,8 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
                 poll_sec=float(args.poll_sec),
                 initial_job=resp if resp.get("status") in common.TERMINAL_IMAGE_JOB_STATES else None,
             )
+            ledger.reconcile_image_job(final_job)
             if timed_out:
-                ledger.update_image_operation_status(
-                    idem_key, str(final_job.get("status") or "queued"), job_id=job_id
-                )
                 common._emit(
                     {
                         "ok": False,
@@ -779,12 +720,6 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
                     text=f"WAIT TIMEOUT for keyframe job {job_id} (NOT resubmitted). Check `studio image-job status {job_id}`.",
                 )
                 return 1
-            ledger.update_image_operation_status(
-                idem_key,
-                str(final_job.get("status") or "failed"),
-                job_id=job_id,
-                error_message=final_job.get("error_message"),
-            )
             lines = [
                 *common.format_image_job_summary_lines(final_job),
                 f"  {common.format_pricing_note(eff_pricing)}",
@@ -800,18 +735,38 @@ def cmd_compose_keyframe(args: argparse.Namespace) -> int:
             resp,
             as_json=args.json,
             text=(
-                f"Submitted compose-keyframe job {job_id} (shot #{shot.get('shot_index')}, slot={args.slot}, "
+                f"{'Recovered' if resp.get('recovered') else 'Submitted'} compose-keyframe job {job_id} (shot #{shot.get('shot_index')}, slot={args.slot}, "
                 f"status={resp.get('status')}) {common.format_pricing_note(eff_pricing)}."
             ),
         )
-        return 0 if resp.get("status") != "unknown_submit" else 1
+        return 1 if resp.get("status") in ("failed", "unknown_submit", "download_failed") else 0
 
 
 def cmd_image_job(args: argparse.Namespace) -> int:
     action = args.image_job_action
     with common.make_client(args) as client:
+        ledger = common.get_ledger(args)
+        if action in ("resume", "abandon"):
+            if action == "abandon":
+                if not args.confirm_billing_checked:
+                    raise StudioClientError("Check upstream billing before passing --confirm-billing-checked.")
+                job = client.abandon_image_job(args.job_id)
+            else:
+                job = client.resume_image_job(args.job_id)
+            ledger.reconcile_image_job(job, resumed=action == "resume")
+            common._emit(
+                job,
+                as_json=args.json,
+                text="\n".join(common.format_image_job_summary_lines(job)),
+            )
+            return 0
+
         if action == "status":
-            job = client.get_image_job(args.job_id)
+            if args.idempotency_key is not None:
+                job = common.recover_unbound_image_job(client, ledger, args.idempotency_key)
+            else:
+                job = client.get_image_job(args.job_id)
+                ledger.reconcile_image_job(job)
             common._emit(
                 job,
                 as_json=args.json,
@@ -826,6 +781,7 @@ def cmd_image_job(args: argparse.Namespace) -> int:
                 timeout_sec=float(args.timeout),
                 poll_sec=float(args.poll_sec),
             )
+            ledger.reconcile_image_job(final_job)
             if timed_out:
                 out_to = {
                     **final_job,
@@ -1536,10 +1492,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     rs.add_argument("--dry-run", action="store_true", help="Preview proposed patch without modifying the project.")
     rs.add_argument("--clear-override", action="store_true", help="Clear existing prompt_override_en so the rewrite takes effect.")
 
-    ag = sub.add_parser("assets-gen", parents=[parent], help="Generate anchor images via async generate-jobs (defaults to missing only; keeps legacy sync compat).")
+    ag = sub.add_parser("assets-gen", parents=[parent], help="Generate anchor images via async generate-jobs (defaults to missing only).")
     ag.add_argument("project")
     ag.add_argument("--asset-id", default=None, help="Target asset ID or exact name.")
     ag.add_argument("--model", default=None)
+    ag.add_argument("--idempotency-key", help="Recover a locally unconfirmed --asset-id generation using its original key and flags.")
     ag.add_argument("--prompt", default=None, help="Override prompt_en for the target asset (requires --asset-id).")
     ag.add_argument("--prompt-file", default=None, help="Read prompt_en from a UTF-8 file (mutually exclusive with --prompt; requires --asset-id).")
     ag.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: skip style anchor, dialect suffix, no_text_clause, casting recipe, and legacy stripping (requires --asset-id).")
@@ -1548,10 +1505,11 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ag.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=None, help="Candidate count for async generate-jobs (1..10; H3-Image only for n>1).")
     ag.add_argument("--output-format", choices=("png", "jpeg", "webp"), default="png", help="Output image format (default: png).")
     ag.add_argument("--purpose", choices=("portrait", "full_body", "turnaround_4view"), default=None, help="Casting purpose recipe for async generate-jobs.")
+    ag.add_argument("--apply-policy", choices=("auto_if_empty", "candidate_only", "replace_if_unmodified"), default=None, help="How to apply the result. Four-view generations replace the primary only if its asset version still matches.")
     ag.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap (video+image) in USD.")
     ag.add_argument("--wait", action="store_true", help="Poll submitted generate-jobs until terminal status or timeout.")
     ag.add_argument("--poll-sec", type=float, default=2.0)
-    ag.add_argument("--timeout-sec", type=float, default=180.0)
+    ag.add_argument("--timeout-sec", type=float, default=common.IMAGE_JOB_WAIT_SEC)
     ag.add_argument("--all", action="store_true")
     ag.add_argument("--dry-run", action="store_true")
 
@@ -1559,6 +1517,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ck.add_argument("project")
     ck.add_argument("--shot", required=True, help="Shot index (1-based) or shot_id.")
     ck.add_argument("--slot", choices=("first_frame", "last_frame"), default="first_frame")
+    ck.add_argument("--idempotency-key", help="Recover an unconfirmed keyframe composition using its original key and flags.")
     ck.add_argument("--refs", default=None, help="Comma-separated 'asset_id_or_name:role' entries (roles: character|environment|prop|style).")
     ck.add_argument("--prompt", default=None, help="Optional static prompt override (English).")
     ck.add_argument("--n", type=int, choices=tuple(range(1, 11)), default=1)
@@ -1568,16 +1527,23 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ck.add_argument("--dry-run", action="store_true", help="Print sanitized request, target size, and cost estimate without calling paid API.")
     ck.add_argument("--wait", action="store_true", help="Poll until terminal status or timeout.")
     ck.add_argument("--poll-sec", type=float, default=2.0)
-    ck.add_argument("--timeout-sec", type=float, default=180.0)
+    ck.add_argument("--timeout-sec", type=float, default=common.IMAGE_JOB_WAIT_SEC)
 
-    ij = sub.add_parser("image-job", parents=[parent], help="Query or wait on async v0.6.0 image_jobs.")
+    ij = sub.add_parser("image-job", parents=[parent], help="Query, wait for, or recover an async image job.")
     ij_sub = ij.add_subparsers(dest="image_job_action", required=True)
     ij_st = ij_sub.add_parser("status", parents=[parent], help="Fetch current status of an image job.")
-    ij_st.add_argument("job_id")
+    ij_status_ref = ij_st.add_mutually_exclusive_group(required=True)
+    ij_status_ref.add_argument("job_id", nargs="?")
+    ij_status_ref.add_argument("--idempotency-key", help="Look up and reconcile an image job by its original submission key.")
     ij_wt = ij_sub.add_parser("wait", parents=[parent], help="Wait for an image job (stops on timeout without resubmitting).")
     ij_wt.add_argument("job_id")
-    ij_wt.add_argument("--timeout", type=float, default=180.0)
+    ij_wt.add_argument("--timeout", type=float, default=common.IMAGE_JOB_WAIT_SEC)
     ij_wt.add_argument("--poll-sec", type=float, default=2.0)
+    ij_rs = ij_sub.add_parser("resume", parents=[parent], help="Resume polling or downloading the existing upstream task ($0).")
+    ij_rs.add_argument("job_id")
+    ij_ab = ij_sub.add_parser("abandon", parents=[parent], help="Release an unresolved image job after checking upstream billing.")
+    ij_ab.add_argument("job_id")
+    ij_ab.add_argument("--confirm-billing-checked", action="store_true")
 
     sg = sub.add_parser("shot-gen", parents=[parent], help="Submit a shot generation with budget, depth, and idempotency guards.")
     sg.add_argument("project")

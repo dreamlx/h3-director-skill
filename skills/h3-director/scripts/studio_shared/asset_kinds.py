@@ -49,6 +49,7 @@ VALID_IMAGE_JOB_STATUSES = frozenset(
     {
         "queued",
         "submitting",
+        "running",
         "downloading",
         "succeeded",
         "partial",
@@ -57,7 +58,7 @@ VALID_IMAGE_JOB_STATUSES = frozenset(
         "unknown_submit",
     }
 )
-INFLIGHT_IMAGE_JOB_STATUSES = frozenset({"queued", "submitting", "downloading"})
+INFLIGHT_IMAGE_JOB_STATUSES = frozenset({"queued", "submitting", "running", "downloading"})
 VALID_ASSET_FORMATS = frozenset({"standard", "turnaround_4view"})
 VALID_CASTING_PURPOSES = frozenset({"portrait", "full_body", "turnaround_4view"})
 VALID_SELECTION_SOURCES = frozenset(
