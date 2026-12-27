@@ -442,19 +442,30 @@ def cmd_status(args: argparse.Namespace) -> int:
 
         if args.resume:
             for r in proj.get("runs") or []:
-                if r["status"] in ("unknown_submit", "submitting", "queued", "running", "downloading"):
+                run_status = r["status"]
+                if run_status in common.INFLIGHT_RUN_STATES | common.RECOVERY_RUN_STATES:
                     if r.get("task_id"):
                         res = client.resume_run(r["id"])
-                        resumed.append({"run_id": r["id"], "resumed": res.get("resumed"), "status": r["status"]})
+                        current = res.get("run") or {}
+                        resumed.append({
+                            "run_id": r["id"],
+                            "resumed": res.get("resumed"),
+                            "status": run_status,
+                            "current_status": current.get("status", run_status),
+                        })
+                        if current:
+                            r.update(current)
                     else:
                         manual_required.append(
                             {
                                 "run_id": r["id"],
                                 "shot_id": r["shot_id"],
                                 "status": r["status"],
-                                "note": "Missing upstream task_id; cannot resume automatically. Verify manually before reroll.",
+                                "note": "Missing upstream task_id; verify the original task with the upstream provider.",
                             }
                         )
+            if resumed:
+                reconciled.extend(common._reconcile_ledger(ledger, proj))
 
     summary = ledger.get_budget_summary(proj["id"])
     tier_depths_map = summary.get("shot_tier_depths") or {}
@@ -462,7 +473,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     runs_list = list(proj.get("runs") or [])
     runs_by_id = {r["id"]: r for r in runs_list}
     shots_by_id = {s["id"]: s for s in (proj.get("shots") or [])}
-    inflight_statuses = common.INFLIGHT_RUN_STATES | {"unknown_submit"}
+    inflight_statuses = common.INFLIGHT_RUN_STATES | common.RECOVERY_RUN_STATES
     inflight_runs: list[dict[str, Any]] = []
     inflight_by_shot: dict[str, dict[str, Any]] = {}
     for r in sorted(
@@ -613,7 +624,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         summary_items = ", ".join(
             f"#{r['shot_index']}:{r['run_id']}({r['status']})" for r in inflight_runs
         )
-        lines.append(f"Inflight/unknown runs ({len(inflight_runs)}): {summary_items}")
+        label = "Inflight/recovery" if any(r["status"] == "download_failed" for r in inflight_runs) else "Inflight/unknown"
+        lines.append(f"{label} runs ({len(inflight_runs)}): {summary_items}")
+    for r in resumed:
+        action = "resumed" if r["resumed"] else "already stopped"
+        lines.append(f"  Run {r['run_id']} {action} ({r['current_status']})")
     for m in manual_required:
         lines.append(f"MANUAL_CHECK: run={m['run_id']} status={m['status']} - {m['note']}")
     common._emit(out, as_json=args.json, text="\n".join(lines))
@@ -1009,7 +1024,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     st = sub.add_parser("status", parents=[parent], help="Inspect project shots, active runs, local ledger, and optional resume.")
     st.add_argument("project")
     st.add_argument("--budget", action="store_true")
-    st.add_argument("--resume", action="store_true")
+    st.add_argument("--resume", action="store_true", help="Resume polling or retry downloads for runs with a known upstream task ID.")
     st.add_argument("--unlock-shot", default=None, help="Explicitly unlock stuck uncertain/unknown_submit local intents for a shot.")
 
     pl = sub.add_parser("plan", parents=[parent], help="Optional cloud 27B async storyboard planning (or --retry-pass2 checkpoint resume).")

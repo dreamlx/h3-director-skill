@@ -851,6 +851,52 @@ def cmd_image_job(args: argparse.Namespace) -> int:
     raise StudioClientError(f"Unknown image-job action: {action}")
 
 
+def _check_video_generation_gate(
+    proj: dict[str, Any],
+    shot: dict[str, Any],
+    *,
+    force_reroll: bool,
+    expected_unknown_run_id: str | None,
+) -> None:
+    runs = [run for run in proj.get("runs") or [] if run["shot_id"] == shot["id"]]
+    for statuses, code, hint in (
+        (common.INFLIGHT_RUN_STATES, "video_run_inflight", "Wait for the active run to finish."),
+        (
+            {"download_failed"},
+            "video_download_pending",
+            f"Run `studio status {proj['id']} --resume` to retry the original task at no generation cost.",
+        ),
+    ):
+        blocker = next((run for run in runs if run["status"] in statuses), None)
+        if blocker:
+            raise StudioClientError(
+                f"Shot #{shot['shot_index']} has run {blocker['id']} in state '{blocker['status']}'. {hint}",
+                code=code,
+                context={"run_id": blocker["id"]},
+            )
+
+    unknown = max(
+        (run for run in runs if run["status"] == "unknown_submit"),
+        key=lambda run: (float(run.get("created_at") or 0.0), run["id"]),
+        default=None,
+    )
+    if expected_unknown_run_id is not None and (
+        not force_reroll or not unknown or unknown["id"] != expected_unknown_run_id
+    ):
+        raise StudioClientError(
+            "The confirmed unknown run has changed or --force-reroll was omitted. Recheck the current shot status.",
+            code="cas_conflict",
+        )
+    if unknown and expected_unknown_run_id is None:
+        raise StudioClientError(
+            f"Shot #{shot['shot_index']} has run {unknown['id']} in state 'unknown_submit'. "
+            "Verify the upstream task and billing first. "
+            f"If safe, pass --force-reroll --expected-unknown-run-id {unknown['id']}.",
+            code="video_submit_unconfirmed",
+            context={"run_id": unknown["id"]},
+        )
+
+
 def cmd_shot_gen(args: argparse.Namespace) -> int:
     model, resolution = TIER_MAP[args.tier]
     if getattr(args, "model", None):
@@ -875,22 +921,14 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         duration = int(args.duration) if args.duration is not None else int(shot["duration"])
         mode = args.mode or shot["mode"]
 
-        # Block blind retry if server already has live inflight run (always blocked) or
-        # unknown_submit run (blocked unless explicit --force-reroll).
         force_reroll = bool(getattr(args, "force_reroll", False))
-        for r in proj.get("runs") or []:
-            if r["shot_id"] != shot_id:
-                continue
-            if r["status"] in common.INFLIGHT_RUN_STATES:
-                raise StudioClientError(
-                    f"Shot #{shot['shot_index']} already has run {r['id']} in state '{r['status']}'. "
-                    "Refusing blind resubmit (INV-05)."
-                )
-            if r["status"] == "unknown_submit" and not force_reroll:
-                raise StudioClientError(
-                    f"Shot #{shot['shot_index']} already has run {r['id']} in state 'unknown_submit'. "
-                    "Refusing blind resubmit (INV-05). Verify upstream first, then pass --force-reroll explicitly if safe."
-                )
+        expected_unknown_run_id = getattr(args, "expected_unknown_run_id", None)
+        _check_video_generation_gate(
+            proj,
+            shot,
+            force_reroll=force_reroll,
+            expected_unknown_run_id=expected_unknown_run_id,
+        )
 
         # Draft-first gate for full-precision MiniMax-H3 768P/2K (never blocks $0 --dry-run preview; turbo8 bypasses draft gate)
         draft_gate_would_block = False
@@ -931,11 +969,15 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         }
         if force_reroll:
             gen_payload["force_reroll"] = True
+        if expected_unknown_run_id is not None:
+            gen_payload["expected_unknown_run_id"] = expected_unknown_run_id
         if raw_prompt_flag:
             gen_payload["raw_prompt"] = True
             if raw_prompt_text is not None:
                 gen_payload["raw_prompt_text"] = raw_prompt_text
         expected_shot_updated_at = getattr(args, "expected_updated_at", None)
+        if expected_shot_updated_at is None and expected_unknown_run_id is not None:
+            expected_shot_updated_at = shot["updated_at"]
         if expected_shot_updated_at is not None:
             if not math.isfinite(float(expected_shot_updated_at)):
                 raise StudioClientError("--expected-updated-at must be a finite number.")
@@ -1047,7 +1089,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         )
         req_digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:16]
 
-        if force_reroll:
+        if force_reroll and expected_unknown_run_id is None:
             ledger.unlock_uncertain_ops(proj["id"], shot_id, reason="explicit_force_reroll")
 
         prehold_cost = float(pf.get("prehold_cost_usd") or est_cost)
@@ -1063,6 +1105,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             max_depth=args.max_depth,
             budget_usd=args.budget_usd,
             request_digest=req_digest,
+            expected_unknown_run_id=expected_unknown_run_id,
         )
 
         gen_payload["idempotency_key"] = op["idempotency_key"]
@@ -1085,7 +1128,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         ledger.mark_acknowledged(op["operation_id"], run["id"], deduplicated=dedup)
 
         final_run = run
-        latest_proj: dict[str, Any] | None = proj
+        latest_proj: dict[str, Any] | None = None
         if args.wait and run.get("status") not in common.TERMINAL_RUN_STATES:
             deadline = time.time() + max(5, args.timeout_sec)
             while time.time() < deadline:
@@ -1096,29 +1139,26 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 if found:
                     final_run = found
                     if found["status"] in common.TERMINAL_RUN_STATES:
-                        ledger.update_operation_status(
-                            op["operation_id"],
-                            found["status"],
-                            run_id=found["id"],
-                            error_message=found.get("error_message"),
-                        )
                         break
 
-        active_run_id: str | None = None
-        selected: bool | None = None
-        try:
-            refreshed = client.get_project(proj["id"])
-            latest_proj = refreshed
-            latest_shot = next(
-                (s for s in (latest_proj.get("shots") or []) if s.get("id") == shot_id),
-                None,
-            )
-            if latest_shot is not None:
-                active_run_id = latest_shot.get("active_run_id")
-                selected = active_run_id == final_run["id"]
-        except Exception:
-            active_run_id = None
-            selected = None
+        stopped_needing_review = final_run["status"] in common.RECOVERY_RUN_STATES | {"superseded"}
+        if latest_proj is None and not stopped_needing_review:
+            try:
+                latest_proj = client.get_project(proj["id"])
+            except RuntimeError:
+                pass
+        if latest_proj is not None:
+            common._reconcile_ledger(ledger, latest_proj)
+        if final_run["status"] in common.TERMINAL_RUN_STATES:
+            common._reconcile_ledger(ledger, {"id": proj["id"], "runs": [final_run]})
+
+        selection_snapshot = latest_proj or (proj if stopped_needing_review else {})
+        latest_shot = next(
+            (s for s in selection_snapshot.get("shots") or [] if s.get("id") == shot_id),
+            None,
+        )
+        active_run_id = latest_shot.get("active_run_id") if latest_shot else None
+        selected = active_run_id == final_run["id"] if latest_shot else None
 
         newer_unselected = bool(selected is False and final_run.get("status") == "succeeded")
         if selected is True:
@@ -1128,7 +1168,13 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         else:
             selected_text = "selected=unknown"
 
-        if newer_unselected:
+        if final_run["status"] == "download_failed":
+            note = f"Retry the original download at no generation cost with `studio status {proj['id']} --resume`."
+        elif final_run["status"] == "unknown_submit":
+            note = f"Check `studio status {proj['id']} --resume` and verify upstream before attempting a reroll."
+        elif final_run["status"] == "superseded":
+            note = f"This run was replaced. See the current shot status with `studio status {proj['id']}`."
+        elif newer_unselected:
             note = (
                 f"WARNING: New succeeded run {final_run['id']} was NOT auto-selected; "
                 f"shot #{shot['shot_index']} is still using active_run_id={active_run_id or 'none'}. "
@@ -1172,7 +1218,7 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                 f"depth={op['depth']}/{args.max_depth} dedup={dedup} {selected_text}\n{note}"
             ),
         )
-        return 0 if final_run["status"] in ("succeeded", "queued", "running", "submitting", "downloading") else 1
+        return 0 if final_run["status"] in common.INFLIGHT_RUN_STATES | {"succeeded"} else 1
 
 
 def cmd_select_run(args: argparse.Namespace) -> int:
@@ -1544,7 +1590,8 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     sg.add_argument("--max-depth", type=int, default=3)
     sg.add_argument("--budget-usd", type=float, default=5.0, help="Local cumulative estimated project budget cap in USD (NOT per-shot budget).")
     sg.add_argument("--force-skip-draft", action="store_true")
-    sg.add_argument("--force-reroll", action="store_true", help="Explicitly bypass unknown_submit guard after manual verification.")
+    sg.add_argument("--force-reroll", action="store_true", help="Force reroll after verifying upstream. For unknown_submit, also pass --expected-unknown-run-id.")
+    sg.add_argument("--expected-unknown-run-id", default=None, help="Exact unknown_submit run ID confirmed for replacement. Requires --force-reroll.")
     sg.add_argument("--expected-updated-at", type=float, default=None, help="CAS guard matching shot.updated_at.")
     sg.add_argument("--raw-prompt", action="store_true", help="Unix passthrough: send raw_prompt_text (or shot prompt_override_en) verbatim without H3-IR wrapping.")
     sg.add_argument("--prompt", default=None, help="Inline raw video prompt text (requires --raw-prompt).")

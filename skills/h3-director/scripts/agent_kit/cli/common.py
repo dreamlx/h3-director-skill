@@ -11,9 +11,15 @@ from typing import Any
 
 from agent_kit.client import StudioClient, StudioClientError
 from agent_kit.ledger import StudioLedger, compute_namespace, ledger_db_path
+from studio_shared.video_states import (
+    VIDEO_INFLIGHT_STATUSES,
+    VIDEO_RECOVERY_STATUSES,
+    VIDEO_WAIT_STOP_STATUSES,
+)
 
-TERMINAL_RUN_STATES = frozenset({"succeeded", "failed", "cancelled", "unknown_submit"})
-INFLIGHT_RUN_STATES = frozenset({"submitting", "queued", "running", "downloading"})
+TERMINAL_RUN_STATES = VIDEO_WAIT_STOP_STATUSES
+INFLIGHT_RUN_STATES = frozenset(VIDEO_INFLIGHT_STATUSES)
+RECOVERY_RUN_STATES = frozenset(VIDEO_RECOVERY_STATUSES)
 TERMINAL_IMAGE_JOB_STATES = frozenset({"succeeded", "partial", "failed", "download_failed", "unknown_submit"})
 INFLIGHT_IMAGE_JOB_STATES = frozenset({"queued", "submitting", "downloading"})
 
@@ -189,7 +195,7 @@ def _reconcile_ledger(ledger: StudioLedger, proj: dict[str, Any]) -> list[dict[s
 
         if matched:
             r_status = matched.get("status")
-            if r_status in TERMINAL_RUN_STATES:
+            if r_status in TERMINAL_RUN_STATES and op["state"] != r_status:
                 ledger.update_operation_status(
                     op["operation_id"],
                     r_status,
@@ -197,7 +203,7 @@ def _reconcile_ledger(ledger: StudioLedger, proj: dict[str, Any]) -> list[dict[s
                     error_message=matched.get("error_message"),
                 )
                 updates.append({"operation_id": op["operation_id"], "run_id": matched["id"], "state": r_status})
-            elif r_status in INFLIGHT_RUN_STATES and op["state"] in ("prepared", "submitting", "uncertain"):
+            elif r_status in INFLIGHT_RUN_STATES and op["state"] != "acknowledged":
                 ledger.update_operation_status(op["operation_id"], "acknowledged", run_id=matched["id"])
                 updates.append({"operation_id": op["operation_id"], "run_id": matched["id"], "state": "acknowledged"})
     return updates

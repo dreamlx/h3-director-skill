@@ -17,8 +17,10 @@ LEDGER_COMMITTED_STATES = (
     "uncertain",
     "succeeded",
     "unknown_submit",
+    "download_failed",
+    "superseded",
 )
-LEDGER_ACTIVE_STATES = ("prepared", "submitting", "acknowledged", "uncertain", "unknown_submit")
+LEDGER_ACTIVE_STATES = ("prepared", "submitting", "acknowledged", "uncertain", "unknown_submit", "download_failed")
 
 _LEDGER_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -175,10 +177,11 @@ class StudioLedger:
         max_depth: int,
         budget_usd: float,
         request_digest: str,
+        expected_unknown_run_id: str | None = None,
     ) -> dict[str, Any]:
         """
-        Atomically verify no active/uncertain operation on shot_id, depth < max_depth,
-        and budget remaining >= estimated_cost_usd; persist intent BEFORE network submit.
+        Enforce active intent, depth and budget limits before submitting.
+        A confirmed unknown run may be replaced while retaining its cost and depth.
         """
         reserve_micro = usd_to_micro(estimated_cost_usd)
         if reserve_micro <= 0:
@@ -197,9 +200,10 @@ class StudioLedger:
                 SELECT operation_id, state, idempotency_key, run_id
                 FROM operations
                 WHERE project_id = ? AND shot_id = ? AND state IN ({placeholders})
+                  AND (? IS NULL OR state != 'unknown_submit' OR run_id IS NOT ?)
                 ORDER BY created_at DESC LIMIT 1
                 """,
-                (project_id, shot_id, *LEDGER_ACTIVE_STATES),
+                (project_id, shot_id, *LEDGER_ACTIVE_STATES, expected_unknown_run_id, expected_unknown_run_id),
             ).fetchone()
             if existing_active:
                 conn.execute("ROLLBACK")
