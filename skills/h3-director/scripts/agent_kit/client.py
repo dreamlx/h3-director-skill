@@ -42,12 +42,26 @@ class StudioClientError(RuntimeError):
         uncertain_submit: bool = False,
         code: str | None = None,
         context: dict[str, Any] | None = None,
+        transport_status: int | None = None,
+        error_status: int | None = None,
     ) -> None:
         super().__init__(message)
+        # Keep the legacy effective status while exposing which layer produced it.
         self.status_code = status_code
+        self.transport_status = transport_status if transport_status is not None else status_code
+        self.error_status = error_status
         self.uncertain_submit = uncertain_submit
         self.code = code
         self.context = dict(context) if context is not None else {}
+
+    @property
+    def is_transient_read_failure(self) -> bool:
+        if self.transport_status is not None:
+            return self.transport_status in (502, 503, 504)
+        cause = self.__cause__
+        return isinstance(cause, httpx.TransportError) and not isinstance(
+            cause, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)
+        )
 
 
 def _parse_error_envelope(
@@ -56,22 +70,25 @@ def _parse_error_envelope(
 ) -> tuple[str, str | None, dict[str, Any]]:
     code: str | None = None
     context: dict[str, Any] = {}
-    detail_text = ""
     try:
         data = resp.json()
-        raw_detail = data.get("detail") if isinstance(data, dict) else data
-        if isinstance(raw_detail, dict) and ("code" in raw_detail or "message" in raw_detail):
-            if raw_detail.get("code") is not None:
-                code = str(raw_detail["code"])
-            msg = str(raw_detail.get("message") or raw_detail)
-            raw_ctx = raw_detail.get("context")
-            if isinstance(raw_ctx, dict):
-                context = raw_ctx
-            detail_text = f"[{code}] {msg}" if code else msg
-        else:
-            detail_text = str(raw_detail or data)
-    except Exception:
-        detail_text = resp.text[:300]
+    except ValueError:
+        return redact_secret(resp.text[:300], api_key), code, context
+
+    raw_detail = data.get("detail") if isinstance(data, dict) else data
+    if isinstance(raw_detail, dict) and ("code" in raw_detail or "message" in raw_detail):
+        raw_code = raw_detail.get("code")
+        code = (raw_code.strip() or None) if isinstance(raw_code, str) else None
+        raw_ctx = raw_detail.get("context")
+        if isinstance(raw_ctx, dict):
+            context = raw_ctx
+        message = raw_detail.get("message")
+        parts = [f"[{code}]"] if code else []
+        if isinstance(message, str) and message.strip():
+            parts.append(message)
+        detail_text = " ".join(parts) or "Unknown API error"
+    else:
+        detail_text = str(raw_detail or data)
     return redact_secret(detail_text, api_key), code, context
 
 
@@ -187,6 +204,7 @@ class StudioClient:
             raise StudioClientError(
                 f"Invalid JSON response from {method} {path}",
                 uncertain_submit=mark_submit_uncertain,
+                transport_status=resp.status_code,
             ) from exc
 
     def download_studio_media(
@@ -781,7 +799,7 @@ class StudioClient:
             started = self.start_export_job(project_id, payload)
         except StudioClientError as exc:
             # Backward-compatibility fallback for older servers without /export-jobs.
-            if exc.status_code == 404:
+            if exc.transport_status == 404:
                 return self._request_json(
                     "POST",
                     f"/api/projects/{project_id}/export",
@@ -800,7 +818,28 @@ class StudioClient:
             if status == "succeeded" and isinstance(job.get("result"), dict):
                 return job["result"]
             if status == "failed":
-                raise StudioClientError(str(job.get("error_message") or "Export job failed."))
+                # The poll itself succeeded. This metadata describes the failed export.
+                error_status = job.get("error_status")
+                if type(error_status) is not int or not 400 <= error_status < 600:
+                    error_status = None
+                error_code = job.get("error_code")
+                error_code = (error_code.strip() or None) if isinstance(error_code, str) else None
+                raw_context = job.get("error_context")
+                context = dict(raw_context) if isinstance(raw_context, dict) else {}
+                if error_status is not None:
+                    context["error_status"] = error_status
+                if error_code is not None or context:
+                    context["job_id"] = job_id
+                raw_message = job.get("error_message")
+                message = raw_message if isinstance(raw_message, str) and raw_message.strip() else "Export job failed."
+                raise StudioClientError(
+                    message,
+                    status_code=error_status,
+                    transport_status=200,
+                    error_status=error_status,
+                    code=error_code,
+                    context=context,
+                )
             time.sleep(poll_sec)
         raise StudioClientError(f"Export job {job_id} timed out after {timeout_sec}s.")
 
@@ -815,11 +854,12 @@ class StudioClient:
             timeout=120.0,
         )
 
-    def get_image_job(self, job_id: str) -> dict[str, Any]:
+    def get_image_job(self, job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         return self._request_json(
             "GET",
             f"/api/image-jobs/{self._seg(job_id, 'job_id')}",
             require_auth=True,
+            timeout=min(timeout, self._timeout) if timeout is not None else None,
         )
 
     def get_image_job_by_key(self, idempotency_key: str) -> dict[str, Any]:
@@ -950,7 +990,7 @@ class StudioClient:
         include_raw: bool = False,
         allow_insecure_http: bool = False,
     ) -> dict[str, Any]:
-        """Fetch real gateway billing logs via Authorization: Bearer (500,000 quota = $1)."""
+        """Reconcile consumption less refunds from gateway logs (500,000 quota = $1)."""
         if not self._api_key:
             raise StudioClientError(
                 "STUDIO_API_KEY environment variable is required for billing queries."
@@ -1003,7 +1043,6 @@ class StudioClient:
                 raw_rows = payload["items"]
 
         filtered: list[dict[str, Any]] = []
-        total_quota = 0
         latest_ts: float | None = None
         by_model: dict[str, dict[str, Any]] = {}
         eff_limit = max(1, min(1000, int(limit)))
@@ -1012,7 +1051,7 @@ class StudioClient:
             if not isinstance(row, dict):
                 continue
             row_type = row.get("type")
-            if only_consumption and row_type != 2:
+            if only_consumption and row_type not in (2, 6):
                 continue
             raw_ts = row.get("created_at")
             ts_val: float | None = None
@@ -1023,13 +1062,17 @@ class StudioClient:
             quota = int(row.get("quota") or 0)
             usd = round(quota / 500_000.0, 6)
             model_name = str(row.get("model_name") or "unknown")
-            total_quota += quota
             if ts_val is not None and (latest_ts is None or ts_val > latest_ts):
                 latest_ts = ts_val
-            bucket = by_model.setdefault(model_name, {"count": 0, "quota": 0, "usd": 0.0})
+            bucket = by_model.setdefault(
+                model_name, {"count": 0, "gross_quota": 0, "refunded_quota": 0, "refund_count": 0},
+            )
             bucket["count"] += 1
-            bucket["quota"] += quota
-            bucket["usd"] = round(bucket["quota"] / 500_000.0, 6)
+            if row_type == 2:
+                bucket["gross_quota"] += quota
+            elif row_type == 6:
+                bucket["refunded_quota"] += abs(quota)
+                bucket["refund_count"] += 1
 
             if len(filtered) < eff_limit:
                 item: dict[str, Any] = {
@@ -1048,14 +1091,36 @@ class StudioClient:
                     }
                 filtered.append(item)
 
+        def billing_amounts(gross_quota: int, refunded_quota: int) -> dict[str, int | float]:
+            net_quota = gross_quota - refunded_quota
+            return {
+                "gross_quota": gross_quota,
+                "gross_usd": round(gross_quota / 500_000.0, 6),
+                "refunded_quota": refunded_quota,
+                "refunded_usd": round(refunded_quota / 500_000.0, 6),
+                "net_quota": net_quota,
+                "net_usd": round(net_quota / 500_000.0, 6),
+            }
+
+        totals = billing_amounts(
+            sum(bucket["gross_quota"] for bucket in by_model.values()),
+            sum(bucket["refunded_quota"] for bucket in by_model.values()),
+        )
+        for bucket in by_model.values():
+            bucket.update(billing_amounts(bucket["gross_quota"], bucket["refunded_quota"]))
+            bucket["quota"] = bucket["net_quota"]
+            bucket["usd"] = bucket["net_usd"]
+
         return {
             "gateway_url": cleaned,
             "only_consumption": bool(only_consumption),
             "since_ts": since_ts,
             "row_count": sum(b["count"] for b in by_model.values()),
             "returned_count": len(filtered),
-            "total_quota": total_quota,
-            "total_usd": round(total_quota / 500_000.0, 6),
+            **totals,
+            "refund_count": sum(bucket["refund_count"] for bucket in by_model.values()),
+            "total_quota": totals["net_quota"],
+            "total_usd": totals["net_usd"],
             "latest_created_at": latest_ts,
             "by_model": by_model,
             "items": filtered,

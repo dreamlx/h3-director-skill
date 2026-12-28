@@ -114,7 +114,7 @@ studio lock-voice PROJECT --shot 2 --speaker "阿耀"                  # strict 
 
 # 4. Export (picture-locked L-cut dialogue protection) & Real Billing Reconciliation
 studio export PROJECT --dialogue-protection lock_picture_lcut --srt film.srt --json  # 0ms SRT == mov_text; includes draft_upgrade_hint
-studio billing --since $T0 --json                                    # strictly after T0; type=2 USD (never share --raw output: includes username)
+studio billing --since $T0 --json                                    # strictly after T0; net of type=6 refunds (never share --raw)
 ```
 
 ## Non-Negotiable Safety Rules

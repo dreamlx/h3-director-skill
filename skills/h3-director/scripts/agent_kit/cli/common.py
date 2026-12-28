@@ -278,22 +278,56 @@ def poll_image_job(
 ) -> tuple[dict[str, Any], bool]:
     """
     Poll GET /api/image-jobs/{job_id} until terminal state or timeout.
-    Returns (job_dict, timed_out). Never resubmits any paid request on timeout.
+    Retry up to five consecutive transient read failures. Never resubmit a paid request.
+    A zero wait budget takes one snapshot with the client's normal request timeout.
     """
     if initial_job and initial_job.get("status") in TERMINAL_IMAGE_JOB_STATES:
         return initial_job, False
-    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    wait_budget = max(0.0, float(timeout_sec))
+    if wait_budget == 0:
+        job = client.get_image_job(job_id)
+        return job, job.get("status") not in TERMINAL_IMAGE_JOB_STATES
+
+    deadline = time.monotonic() + wait_budget
     interval = max(0.0, float(poll_sec))
     last_job: dict[str, Any] = dict(initial_job or {"job_id": job_id, "status": "queued"})
-    while True:
-        cur = client.get_image_job(job_id)
-        last_job = cur
-        if cur.get("status") in TERMINAL_IMAGE_JOB_STATES:
-            return cur, False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return last_job, True
-        time.sleep(min(interval, remaining))
+    consecutive_failures = 0
+    last_error: StudioClientError | None = None
+    has_read = False
+    min_read_budget = 0.5
+    while (remaining := deadline - time.monotonic()) > 0:
+        if has_read and remaining < min_read_budget:
+            break
+        try:
+            last_job = client.get_image_job(job_id, timeout=remaining)
+        except StudioClientError as exc:
+            if not exc.is_transient_read_failure:
+                raise
+            if has_read and deadline - time.monotonic() < min_read_budget:
+                return last_job, True
+            last_error = exc
+            consecutive_failures += 1
+            if consecutive_failures > 5:
+                break
+            delay = min(10.0, interval * 2 ** (consecutive_failures - 1))
+        else:
+            if last_job.get("status") in TERMINAL_IMAGE_JOB_STATES:
+                return last_job, False
+            has_read = True
+            last_error = None
+            consecutive_failures = 0
+            delay = interval
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+    if last_error is not None and not (has_read and remaining < min_read_budget):
+        raise StudioClientError(
+            f"Unable to read image job {job_id} after {consecutive_failures} consecutive GET failures: "
+            f"{last_error}. Check the existing job with 'studio image-job status {job_id}'.",
+            status_code=last_error.status_code,
+            transport_status=last_error.transport_status,
+            code=last_error.code,
+            context=last_error.context,
+        ) from last_error
+    return last_job, True
 
 
 def format_pricing_note(pricing: dict[str, Any] | None) -> str:
@@ -476,6 +510,7 @@ def submit_cli_image_job(
             f"Image submission UNCERTAIN (key={key}). DO NOT automatically retry! "
             f"Check `{image_job_lookup_command(key)}` before retrying. {exc}",
             status_code=exc.status_code, uncertain_submit=True, code=exc.code,
+            transport_status=exc.transport_status,
             context={**(exc.context or {}), "idempotency_key": key},
         ) from exc
     ledger.update_image_operation_status(

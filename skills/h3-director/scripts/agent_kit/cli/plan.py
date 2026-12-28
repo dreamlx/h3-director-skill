@@ -59,6 +59,10 @@ def cmd_billing(args: argparse.Namespace) -> int:
     lines = [
         f"Gateway billing ({report['gateway_url']}) | rows={report['row_count']} total=${report['total_usd']:.6f} ({report['total_quota']} quota)"
     ]
+    if report.get("refund_count"):
+        lines.append(
+            f"  gross=${report['gross_usd']:.6f} - refunded=${report['refunded_usd']:.6f} = net=${report['net_usd']:.6f}"
+        )
     for model_name, stats in sorted((report.get("by_model") or {}).items()):
         lines.append(
             f"  - {model_name}: {stats['count']} row(s), ${stats['usd']:.6f} ({stats['quota']} quota)"
@@ -1066,8 +1070,10 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     bl = sub.add_parser(
         "billing",
         parents=[parent],
-        help="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1; gateway logs both i2v and r2v as image_to_video — use 'studio status' to distinguish modes).",
-        description="Reconcile real gateway USD consumption via Authorization: Bearer GET /api/log/token (500,000 quota = $1; gateway logs both i2v and r2v as image_to_video — use 'studio status' to distinguish modes).",
+        help="Reconcile gateway consumption and refunds via GET /api/log/token (500,000 quota = $1).",
+        description="Reconcile gateway consumption and refunds via Authorization: Bearer GET /api/log/token (500,000 quota = $1).",
+        epilog="Older gateway rows may label both frame and reference video requests image_to_video. "
+        "Use 'studio status' to distinguish shot modes.",
     )
     bl.add_argument(
         "--gateway-url",
@@ -1076,5 +1082,5 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     )
     bl.add_argument("--since", default=None, help="Filter rows strictly after Unix epoch seconds or ISO-8601 timestamp.")
     bl.add_argument("--limit", type=int, default=100, help="Max detail rows returned (1..1000, default: 100).")
-    bl.add_argument("--all-types", action="store_true", help="Include non-consumption log types (default: type=2 only).")
+    bl.add_argument("--all-types", action="store_true", help="Show all log types; totals always use consumption (2) and refunds (6).")
     bl.add_argument("--raw", action="store_true", help="Include full redacted raw row objects.")

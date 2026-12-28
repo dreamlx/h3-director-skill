@@ -82,7 +82,7 @@ Every brief-to-video run must deliver these 6 artifacts:
 2. **Actual executed structure & deviation notice** (exact shots, modes, prompts, and any collapse/skipped checkpoints)
 3. **Generated clips & contact sheets** (`studio inspect-shot ... --dense 0.5`; note audio is unverified unless actually listened to)
 4. **Post-production gap table** (template below)
-5. **Actual billing spend** (`T0` baseline -> `studio billing --since $T0 --json`, `type=2` USD; never share `--raw`)
+5. **Actual billing spend** (`T0` baseline -> `studio billing --since $T0 --json`, `net_usd` after refunds; never share `--raw`)
 6. **Explicit status label** (`Visual Draft (NOT Release-Ready)` or `Plate Package (Awaiting Post-Production)`)
 
 ### Post-Production Gap Table Template
