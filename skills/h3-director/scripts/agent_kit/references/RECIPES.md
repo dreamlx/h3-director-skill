@@ -109,7 +109,8 @@ studio inspect-shot PROJECT --shot SHOT --dense 0.5 --out <output_dir>
 
 - Review cropped front/side references separately before building multi-shot storyboards (storyboard sheets catch identity drift before video spend). Note: if you lack a real side photo, any generated side anchor is an inferred view rather than ground-truth geometry.
 - Pass `--excluded` on `studio shot add` for A/B or scratch shots so they stay out of default reel exports (`included=false`).
-- `studio status PROJECT --json` lists `inflight_runs` directly without needing `--resume`.
+- `studio status PROJECT --json` lists `inflight_runs` and pending or recoverable `image_jobs`. Use `studio image-job resume JOB_ID` for an image job marked `can_resume`.
+- For a recoverable video, use `studio status PROJECT --resume --json` and read each entry in `recovery_actions`. A blocked run can appear alongside other successful recoveries. Both recovery calls use the existing task.
 - `studio inspect-shot --dense` automatically adjusts `effective_interval_sec` when a clip exceeds 24 panels so the final frame (`cut_tail`) is always included.
 - Do **not** assume FL2VA short prompts beat full-control prompts, or that `3×5s` beats `1×15s` on wardrobe retention, until benchmark evidence confirms it.
 

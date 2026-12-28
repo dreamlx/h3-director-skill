@@ -162,8 +162,9 @@ def estimate_image_operation_cost(
     ref_image_count: int = 0,
     vision_engine: str = "default",
     image_api_mode: Literal["v1", "v2"] = "v1",
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """Estimate an image operation using its selected API route or historic v1 defaults."""
+    """Estimate an image operation using channel-9 MiniMax-H3-Image pricing or unverified for other models."""
     op = str(operation or "").strip()
     qty = max(1, int(n))
     refs = max(0, int(ref_image_count))
@@ -185,7 +186,18 @@ def estimate_image_operation_cost(
             "pricing_version": IMAGE_PRICING_VERSION_V1,
         }
 
-    if image_api_mode == "v2" and op in ("generate", "edit", "keyframe_compose"):
+    if op in ("generate", "edit", "keyframe_compose"):
+        clean_model = model.strip() if isinstance(model, str) else ""
+        if clean_model and clean_model != "MiniMax-H3-Image":
+            return {
+                "estimated_cost_usd": None,
+                "estimated_cost_min_usd": round(_H3_IMAGE_V2_PER_OUTPUT_USD * qty, 4),
+                "estimated_cost_max_usd": None,
+                "estimate_status": "unverified",
+                "pricing_version": "img-pricing-non-h3-unverified",
+            }
+        # Unified MiniMax-H3-Image pricing on HK channel 9 (both /v1 and /v2):
+        # $0.02 per generated image + $0.005 per reference image.
         input_count = 0 if op == "generate" else refs
         cost = round(_H3_IMAGE_V2_PER_OUTPUT_USD * qty + _H3_IMAGE_V2_PER_INPUT_USD * input_count, 4)
         return {
@@ -194,83 +206,6 @@ def estimate_image_operation_cost(
             "estimated_cost_max_usd": cost,
             "estimate_status": "measured",
             "pricing_version": IMAGE_PRICING_VERSION,
-        }
-
-    if op == "generate":
-        return {
-            "estimated_cost_usd": round(0.096 * qty, 4),
-            "estimated_cost_min_usd": round(0.090 * qty, 4),
-            "estimated_cost_max_usd": round(0.100 * qty, 4),
-            "estimate_status": "measured",
-            "pricing_version": IMAGE_PRICING_VERSION_V1,
-        }
-
-    if op in ("edit", "keyframe_compose"):
-        # Calibrated against v0.6.0 Gate B real gateway billing (2026-12-23, estimate >= actual):
-        # 1r/n1=$0.212, 2r/n1=$0.348-$0.360, 2r/n2=$0.696, 4r/n1=$0.617.
-        if qty == 1 and refs == 1:
-            return {
-                "estimated_cost_usd": 0.215,
-                "estimated_cost_min_usd": 0.21,
-                "estimated_cost_max_usd": 0.215,
-                "estimate_status": "measured",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if qty == 1 and refs == 2:
-            return {
-                "estimated_cost_usd": 0.36,
-                "estimated_cost_min_usd": 0.346,
-                "estimated_cost_max_usd": 0.365,
-                "estimate_status": "measured",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if qty == 2 and refs == 2:
-            return {
-                "estimated_cost_usd": 0.7,
-                "estimated_cost_min_usd": 0.695,
-                "estimated_cost_max_usd": 0.72,
-                "estimate_status": "measured",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if qty == 1 and refs == 4:
-            return {
-                "estimated_cost_usd": 0.62,
-                "estimated_cost_min_usd": 0.615,
-                "estimated_cost_max_usd": 0.63,
-                "estimate_status": "measured",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if qty == 2 and refs == 1:
-            return {
-                "estimated_cost_usd": 0.43,
-                "estimated_cost_min_usd": 0.42,
-                "estimated_cost_max_usd": 0.44,
-                "estimate_status": "estimated",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if refs == 3 and qty in (1, 2):
-            return {
-                "estimated_cost_usd": round(0.49 * qty, 4),
-                "estimated_cost_min_usd": round(0.47 * qty, 4),
-                "estimated_cost_max_usd": round(0.51 * qty, 4),
-                "estimate_status": "estimated",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        if qty == 2 and refs == 4:
-            return {
-                "estimated_cost_usd": 1.24,
-                "estimated_cost_min_usd": 1.23,
-                "estimated_cost_max_usd": 1.26,
-                "estimate_status": "estimated",
-                "pricing_version": IMAGE_PRICING_VERSION_V1,
-            }
-        base_min = 0.62 if refs >= 5 else (0.215 if refs <= 1 else 0.36)
-        return {
-            "estimated_cost_usd": None,
-            "estimated_cost_min_usd": round(base_min * qty, 4),
-            "estimated_cost_max_usd": None,
-            "estimate_status": "unverified",
-            "pricing_version": IMAGE_PRICING_VERSION_V1,
         }
 
     raise ValueError(f"Unsupported image operation for pricing: {operation!r}")
@@ -287,13 +222,13 @@ def get_image_pricing_config(image_api_mode: Literal["v1", "v2"]) -> dict[str, A
         }
     return {
         "image_api_mode": "v1",
-        "pricing_version": IMAGE_PRICING_VERSION_V1,
-        "per_output_image_usd": None,
-        "per_input_image_usd": None,
+        "pricing_version": IMAGE_PRICING_VERSION,
+        "per_output_image_usd": _H3_IMAGE_V2_PER_OUTPUT_USD,
+        "per_input_image_usd": _H3_IMAGE_V2_PER_INPUT_USD,
         "estimates": {
-            "generate": {str(n): estimate_image_operation_cost("generate", n=n) for n in range(1, 11)},
+            "generate": {str(n): estimate_image_operation_cost("generate", n=n, image_api_mode="v1") for n in range(1, 11)},
             "edit": {
-                f"{n}:{refs}": estimate_image_operation_cost("edit", n=n, ref_image_count=refs)
+                f"{n}:{refs}": estimate_image_operation_cost("edit", n=n, ref_image_count=refs, image_api_mode="v1")
                 for n in range(1, 11)
                 for refs in range(1, 17)
             },

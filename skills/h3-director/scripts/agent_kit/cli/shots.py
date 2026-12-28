@@ -410,8 +410,10 @@ def cmd_assets_gen(args: argparse.Namespace) -> int:
             image_model = common.resolve_asset_image_model(client, a, requested_model, image_config)
             legacy_sync = legacy_sync_options and image_model != "MiniMax-H3-Image"
             pricing = estimate_image_operation_cost(
-                "generate", n=eff_n,
+                "generate",
+                n=eff_n,
                 image_api_mode=image_api_mode if image_model == "MiniMax-H3-Image" else "v1",
+                model=image_model,
             )
             idem_key = receipt_key or f"cli-agen-{uuid.uuid4().hex[:12]}"
             job_payload: dict[str, Any] = {
@@ -763,7 +765,21 @@ def cmd_image_job(args: argparse.Namespace) -> int:
 
         if action == "status":
             if args.idempotency_key is not None:
-                job = common.recover_unbound_image_job(client, ledger, args.idempotency_key)
+                expected_intent = ledger.get_image_operation_by_key(args.idempotency_key)
+                if expected_intent is not None and expected_intent.get("state") in ("submitting", "unknown_submit"):
+                    job = common.recover_unbound_image_job(
+                        client, ledger, args.idempotency_key, expected_intent=expected_intent
+                    )
+                else:
+                    job = client.get_image_job_by_key(args.idempotency_key)
+                    if not common._usable_image_receipt(job):
+                        raise StudioClientError(
+                            f"Image job lookup did not return a usable receipt. Check `{common.image_job_lookup_command(args.idempotency_key)}`.",
+                            uncertain_submit=True,
+                            code="image_job_receipt_unconfirmed",
+                            context={"idempotency_key": args.idempotency_key},
+                        )
+                    ledger.reconcile_image_job(job, idempotency_key=args.idempotency_key)
             else:
                 job = client.get_image_job(args.job_id)
                 ledger.reconcile_image_job(job)
@@ -1065,26 +1081,55 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         )
 
         gen_payload["idempotency_key"] = op["idempotency_key"]
+        uncertain_ctx = {
+            "operation_id": op["operation_id"],
+            "idempotency_key": op["idempotency_key"],
+            "project_id": proj["id"],
+            "shot_id": shot_id,
+            "shot_index": shot["shot_index"],
+            "next_command": f"studio status {proj['id']} --resume --json",
+        }
         ledger.mark_submitting(op["operation_id"])
         submit_timeout = 300.0 if (pf.get("ready_videos") or []) else 120.0
         try:
             resp = client.generate_shot(shot_id, gen_payload, timeout=submit_timeout)
         except StudioClientError as exc:
-            if exc.uncertain_submit:
+            uncertain = (
+                bool(exc.uncertain_submit)
+                or exc.status_code in (None, 408)
+                or (exc.status_code is not None and exc.status_code >= 500)
+            )
+            if uncertain:
                 ledger.mark_uncertain(op["operation_id"], str(exc))
                 raise StudioClientError(
                     f"Submission status UNCERTAIN for op={op['operation_id']} (key={op['idempotency_key']}). "
-                    "Do NOT resubmit blindly; run `status` to reconcile."
+                    "Do NOT resubmit blindly; run `status` to reconcile.",
+                    status_code=exc.status_code,
+                    uncertain_submit=True,
+                    code=exc.code or "video_submit_uncertain",
+                    transport_status=exc.transport_status,
+                    context={**(exc.context or {}), **uncertain_ctx},
                 ) from exc
             ledger.update_operation_status(op["operation_id"], "failed", error_message=str(exc))
             raise
 
-        run = resp["run"]
+        run = resp.get("run") if isinstance(resp, dict) else None
+        if not isinstance(run, dict) or not run.get("id") or not run.get("status"):
+            ledger.mark_uncertain(op["operation_id"], "malformed_generate_response: missing run receipt")
+            raise StudioClientError(
+                f"Submission receipt INCOMPLETE for op={op['operation_id']} (key={op['idempotency_key']}). "
+                "Do NOT resubmit blindly; run `status` to reconcile.",
+                status_code=200,
+                uncertain_submit=True,
+                code="video_submit_receipt_missing",
+                context=uncertain_ctx,
+            )
         dedup = bool(resp.get("deduplicated"))
         ledger.mark_acknowledged(op["operation_id"], run["id"], deduplicated=dedup)
 
         final_run = run
         latest_proj: dict[str, Any] | None = None
+        timed_out = False
         if args.wait and run.get("status") not in common.TERMINAL_RUN_STATES:
             deadline = time.time() + max(5, args.timeout_sec)
             while time.time() < deadline:
@@ -1096,6 +1141,8 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
                     final_run = found
                     if found["status"] in common.TERMINAL_RUN_STATES:
                         break
+            if final_run.get("status") not in common.TERMINAL_RUN_STATES:
+                timed_out = True
 
         stopped_needing_review = final_run["status"] in common.RECOVERY_RUN_STATES | {"superseded"}
         if latest_proj is None and not stopped_needing_review:
@@ -1124,7 +1171,12 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
         else:
             selected_text = "selected=unknown"
 
-        if final_run["status"] == "download_failed":
+        if timed_out:
+            note = (
+                f"Wait timed out; video generation was NOT resubmitted (last status={final_run['status']}). "
+                f"Check progress with `studio status {proj['id']}`."
+            )
+        elif final_run["status"] == "download_failed":
             note = f"Retry the original download at no generation cost with `studio status {proj['id']} --resume`."
         elif final_run["status"] == "unknown_submit":
             note = f"Check `studio status {proj['id']} --resume` and verify upstream before attempting a reroll."
@@ -1166,14 +1218,24 @@ def cmd_shot_gen(args: argparse.Namespace) -> int:
             },
             "note": note,
         }
+        if timed_out:
+            out["timed_out"] = True
+            text_out = (
+                f"WAIT TIMEOUT for shot #{shot['shot_index']} run={final_run['id']} "
+                f"(last status={final_run['status']}). Stopped waiting without resubmitting any paid request.\n{note}"
+            )
+        else:
+            text_out = (
+                f"Shot #{shot['shot_index']} run={final_run['id']} status={final_run['status']} "
+                f"depth={op['depth']}/{args.max_depth} dedup={dedup} {selected_text}\n{note}"
+            )
         common._emit(
             out,
             as_json=args.json,
-            text=(
-                f"Shot #{shot['shot_index']} run={final_run['id']} status={final_run['status']} "
-                f"depth={op['depth']}/{args.max_depth} dedup={dedup} {selected_text}\n{note}"
-            ),
+            text=text_out,
         )
+        if timed_out:
+            return 1
         return 0 if final_run["status"] in common.INFLIGHT_RUN_STATES | {"succeeded"} else 1
 
 

@@ -45,8 +45,8 @@ compile:
     - pattern: "\\b(NO\\s+[A-Z][a-z]+|no\\s+extra\\s+fingers|avoid\\s+blur)\\b"
       message: "MiniMax-H3-Image 无负向通道，正文中的否定词可能产生概念泄漏，建议改为正向描述。"
   character_suffix: "subtle fine analog film grain, balanced natural color grading"
-  environment_suffix: "unoccupied empty space, subtle fine analog film grain, balanced natural color grading"
-  no_text_clause: "The image contains no text, letters, or numbers."
+  environment_suffix: "subtle fine analog film grain, balanced natural color grading"
+  no_text_clause: ""
 
 preset_overrides: {}
 
