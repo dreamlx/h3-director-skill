@@ -29,7 +29,7 @@ def compute_shot_video_affordances(
     ordered_runs = sorted(runs, key=lambda run: (run["created_at"], run["id"]))
     inflight = []
     latest_unknown = None
-    unknown_has_task = False
+    latest_resumable_unknown = None
     downloads = []
     succeeded = []
     for run in ordered_runs:
@@ -38,7 +38,8 @@ def compute_shot_video_affordances(
             inflight.append(run)
         elif status == "unknown_submit":
             latest_unknown = run
-            unknown_has_task = unknown_has_task or bool(run.get("task_id"))
+            if run.get("task_id"):
+                latest_resumable_unknown = run
         elif status == "download_failed":
             downloads.append(run)
         elif status == "succeeded":
@@ -53,20 +54,32 @@ def compute_shot_video_affordances(
     else:
         blocker = None
 
+    action_targets = {}
+    if len(inflight) == 1 and inflight[0].get("task_id"):
+        action_targets["resume"] = inflight[0]["id"]
+    elif not inflight and latest_resumable_unknown is not None:
+        action_targets["resume"] = latest_resumable_unknown["id"]
+    if downloads:
+        action_targets["abandon_recovery"] = downloads[0]["id"]
+        if not inflight:
+            retry = next((run for run in downloads if run.get("task_id")), None)
+            if retry is not None:
+                action_targets["retry_download"] = retry["id"]
+    if (
+        not inflight and not downloads and latest_unknown is not None
+        and (not succeeded or succeeded[-1]["created_at"] < latest_unknown["created_at"])
+    ):
+        action_targets["force_retry"] = latest_unknown["id"]
+
     return {
         "allowed_actions": {
             "generate": blocker is None,
-            "force_retry": (
-                not inflight and not downloads and latest_unknown is not None
-                and (not succeeded or succeeded[-1]["created_at"] < latest_unknown["created_at"])
-            ),
-            "resume": (
-                bool(inflight[0].get("task_id")) if len(inflight) == 1 else
-                not inflight and unknown_has_task
-            ),
-            "retry_download": not inflight and any(run.get("task_id") for run in downloads),
             "delete": blocker is None,
-            "abandon_recovery": bool(downloads),
+            "force_retry": "force_retry" in action_targets,
+            "resume": "resume" in action_targets,
+            "retry_download": "retry_download" in action_targets,
+            "abandon_recovery": "abandon_recovery" in action_targets,
         },
         "blocking_reason": blocker,
+        "action_targets": action_targets,
     }

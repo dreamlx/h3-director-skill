@@ -18,6 +18,7 @@ from agent_kit.blueprint import (
 )
 from agent_kit.client import StudioClientError, compute_brief_source_digest
 from agent_kit.media_tools import check_ffmpeg_capabilities
+from studio_shared.video_states import compute_shot_video_affordances
 
 from . import common
 
@@ -432,6 +433,193 @@ def cmd_import_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+
+_VIDEO_RECOVERY_ACTIONS = ("retry_download", "resume")
+
+
+def _select_status_recovery_targets(proj: dict[str, Any]) -> list[dict[str, Any]]:
+    """Select at most one $0 recovery target per shot.
+
+    New servers expose an authoritative video_affordances.action_targets map.
+    Its presence (including an empty map) disables the legacy client-side
+    selection for that shot. Older servers have no map, so we retain a
+    deterministic status-based fallback.
+    """
+    runs = list(proj.get("runs") or [])
+    runs_by_id = {str(run.get("id")): run for run in runs if run.get("id")}
+    targets: list[dict[str, Any]] = []
+
+    for shot in proj.get("shots") or []:
+        shot_id = str(shot.get("id") or "")
+        affordances = shot.get("video_affordances")
+        if isinstance(affordances, dict) and "action_targets" in affordances:
+            action_map = affordances.get("action_targets")
+            selected: tuple[str, str] | None = None
+            if isinstance(action_map, dict):
+                for action in _VIDEO_RECOVERY_ACTIONS:
+                    raw_run_id = action_map.get(action)
+                    # The server contract is a scalar run id. Do not infer a
+                    # nested target shape that an older server never emitted.
+                    if isinstance(raw_run_id, str) and raw_run_id.strip():
+                        selected = (action, raw_run_id.strip())
+                        break
+            if selected is None:
+                # action_targets={} is authoritative: do not retry a legacy
+                # candidate. cmd_status still reports every missing task_id
+                # below for compatibility with the old manual_required field.
+                continue
+            action, run_id = selected
+            run = runs_by_id.get(run_id)
+            targets.append(
+                {
+                    "shot_id": shot_id,
+                    "action": action,
+                    "run_id": run_id,
+                    "run": run,
+                    "authoritative": True,
+                }
+            )
+            continue
+
+        # Compatibility path for pre-action-target servers. Reuse the
+        # shared state projection instead of maintaining a second ordering rule.
+        shot_runs = [
+            {**run, "created_at": run.get("created_at") or 0.0}
+            for run in runs
+            if str(run.get("shot_id") or "") == shot_id
+        ]
+        if not shot_runs:
+            continue
+        action_map = compute_shot_video_affordances(shot_runs).get("action_targets") or {}
+        selected = next(
+            (
+                (action, str(action_map[action]))
+                for action in _VIDEO_RECOVERY_ACTIONS
+                if isinstance(action_map.get(action), str) and action_map.get(action).strip()
+            ),
+            None,
+        )
+        if selected is None:
+            continue
+        action, run_id = selected
+        targets.append(
+            {
+                "shot_id": shot_id,
+                "action": action,
+                "run_id": run_id,
+                "run": runs_by_id.get(run_id),
+                "authoritative": False,
+            }
+        )
+    return targets
+
+
+def _pending_status_image_jobs(proj: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return pending/recoverable image jobs for status display only.
+
+    Image recovery is deliberately not triggered by studio status --resume:
+    the image-job command owns that explicit action and this release must not
+    create an implicit paid POST.
+    """
+    displayed: list[dict[str, Any]] = []
+    for raw_job in proj.get("image_jobs") or []:
+        if not isinstance(raw_job, dict):
+            continue
+        status = str(raw_job.get("status") or "")
+        if (
+            status in common.INFLIGHT_IMAGE_JOB_STATES
+            or status in {"unknown_submit", "download_failed"}
+            or bool(raw_job.get("can_resume"))
+            or (status == "partial" and raw_job.get("error_code") == "download_failed")
+        ):
+            displayed.append(dict(raw_job))
+    return displayed
+
+
+def _recovery_error_payload(exc: StudioClientError) -> dict[str, Any]:
+    payload: dict[str, Any] = {"error": str(exc)}
+    if exc.status_code is not None:
+        payload["status_code"] = exc.status_code
+    if exc.code:
+        payload["code"] = exc.code
+    if exc.context:
+        payload["context"] = exc.context
+    return payload
+
+
+
+
+def _status_recovery_result(
+    item: dict[str, Any],
+    classification: str,
+    reason: str,
+    status: str | None = None,
+    **extra: Any,
+) -> tuple[None, dict[str, Any]]:
+    result = {
+        **item,
+        "classification": classification,
+        "reason": reason,
+        **extra,
+    }
+    if status is not None:
+        result["status"] = status
+    return None, result
+
+
+def _resume_status_target(
+    client: Any, target: dict[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    run = target.get("run")
+    run_id = str(target.get("run_id") or (run or {}).get("id") or "")
+    shot_id = target.get("shot_id")
+    action = str(target.get("action") or "resume")
+    item: dict[str, Any] = {
+        "run_id": run_id,
+        "shot_id": shot_id,
+        "action": action,
+        "authoritative": bool(target.get("authoritative")),
+    }
+    if not run:
+        return _status_recovery_result(item, "blocked", "target_run_missing")
+    run_status = str(run.get("status") or "")
+    if not run_id:
+        return _status_recovery_result(item, "blocked", "missing_run_id", run_status)
+    if str(run.get("shot_id") or "") != str(shot_id or ""):
+        return _status_recovery_result(item, "blocked", "target_shot_mismatch", run_status)
+    if run_status not in common.INFLIGHT_RUN_STATES | common.RECOVERY_RUN_STATES:
+        return _status_recovery_result(item, "skipped", "run_not_recoverable", run_status)
+    if not run.get("task_id"):
+        return _status_recovery_result(item, "blocked", "missing_task_id", run_status)
+    try:
+        res = client.resume_run(run_id)
+    except StudioClientError as exc:
+        return _status_recovery_result(
+            item,
+            "blocked",
+            "resume_request_failed",
+            run_status,
+            **_recovery_error_payload(exc),
+        )
+    current = res.get("run") or {}
+    if current:
+        run.update(current)
+    return (
+        {
+            "run_id": run_id,
+            "resumed": res.get("resumed"),
+            "status": run_status,
+            "current_status": current.get("status", run_status),
+        },
+        {
+            **item,
+            "classification": "resumed" if res.get("resumed") else "skipped",
+            "status": run_status,
+            "current_status": current.get("status", run_status),
+        },
+    )
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     ledger = common.get_ledger(args)
     with common.make_client(args) as client:
@@ -443,31 +631,27 @@ def cmd_status(args: argparse.Namespace) -> int:
             unlocked_ops = ledger.unlock_uncertain_ops(proj["id"], target_shot["id"], reason="manual_unlock")
         resumed: list[dict[str, Any]] = []
         manual_required: list[dict[str, Any]] = []
+        recovery_actions: list[dict[str, Any]] = []
 
         if args.resume:
-            for r in proj.get("runs") or []:
-                run_status = r["status"]
-                if run_status in common.INFLIGHT_RUN_STATES | common.RECOVERY_RUN_STATES:
-                    if r.get("task_id"):
-                        res = client.resume_run(r["id"])
-                        current = res.get("run") or {}
-                        resumed.append({
-                            "run_id": r["id"],
-                            "resumed": res.get("resumed"),
-                            "status": run_status,
-                            "current_status": current.get("status", run_status),
-                        })
-                        if current:
-                            r.update(current)
-                    else:
-                        manual_required.append(
-                            {
-                                "run_id": r["id"],
-                                "shot_id": r["shot_id"],
-                                "status": r["status"],
-                                "note": "Missing upstream task_id; verify the original task with the upstream provider.",
-                            }
-                        )
+            manual_required = [
+                {
+                    "run_id": str(run.get("id") or ""),
+                    "shot_id": run.get("shot_id"),
+                    "status": run.get("status"),
+                    "note": "Missing upstream task_id; verify the original task with the upstream provider.",
+                }
+                for run in proj.get("runs") or []
+                if (
+                    run.get("status") in common.INFLIGHT_RUN_STATES | common.RECOVERY_RUN_STATES
+                    and not run.get("task_id")
+                )
+            ]
+            for target in _select_status_recovery_targets(proj):
+                resumed_item, action_item = _resume_status_target(client, target)
+                recovery_actions.append(action_item)
+                if resumed_item:
+                    resumed.append(resumed_item)
             if resumed:
                 reconciled.extend(common._reconcile_ledger(ledger, proj))
 
@@ -580,6 +764,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             }
         )
 
+    image_jobs = _pending_status_image_jobs(proj)
     out: dict[str, Any] = {
         "project_id": proj["id"],
         "title": proj["title"],
@@ -589,6 +774,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "shots": shot_rows,
         "inflight_runs": inflight_runs,
         "reconciled": reconciled,
+        "image_jobs": image_jobs,
     }
     if args.budget:
         out["budget"] = summary
@@ -597,6 +783,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if args.resume:
         out["resumed"] = resumed
         out["manual_required"] = manual_required
+        out["recovery_actions"] = recovery_actions
 
     lines = [
         f"Project {proj['id']} ({proj['title']}) | ratio={proj['ratio']} style={proj['style_preset']} v{proj.get('plan_version')}",
@@ -630,9 +817,32 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         label = "Inflight/recovery" if any(r["status"] == "download_failed" for r in inflight_runs) else "Inflight/unknown"
         lines.append(f"{label} runs ({len(inflight_runs)}): {summary_items}")
+    if image_jobs:
+        lines.append(f"Image pending/recoverable jobs ({len(image_jobs)}):")
+        for job in image_jobs:
+            jid = job.get("job_id") or job.get("id") or "?"
+            status = job.get("status") or "unknown"
+            if job.get("can_resume"):
+                next_command = f"studio image-job resume {jid}"
+            else:
+                next_command = f"studio image-job status {jid}"
+            lines.append(
+                f"  {jid} ({job.get('operation') or '-'}, {status}) -> {next_command}"
+            )
     for r in resumed:
         action = "resumed" if r["resumed"] else "already stopped"
         lines.append(f"  Run {r['run_id']} {action} ({r['current_status']})")
+    for item in recovery_actions:
+        detail = item.get("reason") or item.get("code") or item.get("current_status") or item.get("status") or ""
+        lines.append(
+            f"  Recovery {item['run_id']} ({item['action']}): {item['classification']}"
+            + (f" [{detail}]" if detail else "")
+        )
+    if args.resume and (
+        manual_required
+        or any(item["classification"] == "blocked" for item in recovery_actions)
+    ):
+        lines.append(f"Next step: studio status {proj['id']} --resume --json")
     for m in manual_required:
         lines.append(f"MANUAL_CHECK: run={m['run_id']} status={m['status']} - {m['note']}")
     common._emit(out, as_json=args.json, text="\n".join(lines))

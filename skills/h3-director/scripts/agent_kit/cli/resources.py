@@ -1147,7 +1147,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_pr.add_argument("--name", default=None, help="Optional name for the promoted asset.")
     ast_pr.add_argument("--role-note", default=None, help="Optional role note (defaults to inheriting non-operational source note).")
 
-    ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v1/images/edits image edit job (supports multi-ref & --dry-run).")
+    ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v2/images/edits image edit job (default; falls back to v1 only when configured, supports multi-ref & --dry-run).")
     ast_ed.add_argument("project")
     ast_ed.add_argument("asset", help="Target asset ID or exact name.")
     ast_ed.add_argument("--idempotency-key", help="Recover an unconfirmed edit using its original key and flags.")
