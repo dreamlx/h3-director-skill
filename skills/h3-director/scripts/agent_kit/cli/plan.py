@@ -1114,10 +1114,10 @@ def cmd_rewrite_intent(args: argparse.Namespace) -> int:
         director_notes = (
             notes_override if notes_override is not None else str(proj.get("director_notes") or "")
         )
-        res = client.rewrite_project_intent(
-            args.project,
-            {"raw_story": raw_story, "director_notes": director_notes},
-        )
+        rewrite_payload = {"raw_story": raw_story, "director_notes": director_notes}
+        if args.output_language is not None:
+            rewrite_payload["output_language"] = args.output_language
+        res = client.rewrite_project_intent(args.project, rewrite_payload)
         digest = str(res.get("brief_source_digest") or compute_brief_source_digest(raw_story))
         director_brief = str(res.get("director_brief") or "")
         intent_hints = res.get("intent_hints")
@@ -1274,6 +1274,7 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ri.add_argument("--story", default=None, help="Optional raw story override.")
     ri.add_argument("--story-file", default=None, help="Optional UTF-8 file containing raw story override.")
     ri.add_argument("--director-notes", default=None, help="Optional director notes override.")
+    ri.add_argument("--output-language", choices=("zh", "en"), help="Language of the rewritten brief (server default: zh).")
     ri.add_argument("--apply", action="store_true", help="Persist director_brief, brief_source_digest, and intent_hints via PATCH /api/projects/{id}.")
     ri.add_argument("--expected-updated-at", type=float, default=None, help="Optional CAS guard when --apply is set.")
 

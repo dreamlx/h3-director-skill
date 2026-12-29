@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -11,6 +13,7 @@ from typing import Any, Callable, Literal
 
 from agent_kit.client import StudioClient, StudioClientError
 from agent_kit.ledger import StudioLedger, compute_namespace, ledger_db_path
+from agent_kit.media_tools import _resolve_ffprobe_for, resolve_ffmpeg_binaries
 from studio_shared.video_states import (
     VIDEO_INFLIGHT_STATUSES,
     VIDEO_RECOVERY_STATUSES,
@@ -166,18 +169,24 @@ def _read_optional_story(story: str | None, story_file: str | None) -> str | Non
 
 
 def _pick_run_for_shot(proj: dict[str, Any], shot: dict[str, Any], explicit_run_id: str | None = None) -> dict[str, Any] | None:
-    runs = proj.get("runs") or []
-    runs_by_id = {r["id"]: r for r in runs}
+    runs_by_id = {run["id"]: run for run in proj.get("runs") or []}
     if explicit_run_id:
-        r = runs_by_id.get(explicit_run_id)
-        if not r or r["shot_id"] != shot["id"]:
+        run = runs_by_id.get(explicit_run_id)
+        if not run or run["shot_id"] != shot["id"]:
             raise StudioClientError(f"Run '{explicit_run_id}' does not belong to shot #{shot['shot_index']}.")
-        return r
+        return run
     active_id = shot.get("active_run_id")
-    if active_id and active_id in runs_by_id and runs_by_id[active_id].get("status") == "succeeded":
-        return runs_by_id[active_id]
-    cands = [r for r in runs if r["shot_id"] == shot["id"] and r.get("status") == "succeeded" and r.get("video_url")]
-    return cands[0] if cands else None
+    if not active_id:
+        return None
+    selected = runs_by_id.get(active_id)
+    if selected and selected["shot_id"] == shot["id"] and selected.get("status") == "succeeded":
+        return selected
+    raise StudioClientError(
+        f"Selected run '{active_id}' is unavailable for shot #{shot['shot_index']}. "
+        "Select a succeeded run or pass --run to inspect-shot or qa-shot.",
+        code="selected_run_unavailable",
+        context={"shot_id": shot["id"], "run_id": active_id},
+    )
 
 
 def _reconcile_ledger(ledger: StudioLedger, proj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -233,8 +242,29 @@ def _ensure_cached_video(client: StudioClient, args: argparse.Namespace, project
     if not video_url:
         raise StudioClientError(f"Run {run['id']} has no downloadable video_url.")
     dest = _project_work_dir(args, project_id) / "media" / f"{run['id']}.mp4"
-    if dest.is_file() and dest.stat().st_size > 0:
-        return dest
+    if dest.is_file():
+        # Probe metadata only. Skip the full FFmpeg filter discovery on the common path.
+        ffprobe = _resolve_ffprobe_for(os.environ.get("FFMPEG_BIN")) or resolve_ffmpeg_binaries()["ffprobe_path"]
+        if not ffprobe:
+            raise StudioClientError("ffprobe is required to validate cached videos. Run studio doctor.")
+        try:
+            probe = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "V:0", "-show_entries",
+                 "stream=width,height,duration:format=duration", "-of", "json", str(dest)],
+                capture_output=True, text=True, timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise StudioClientError(f"Could not probe cached video {dest.name}: {exc}") from exc
+        if probe.returncode == 0:
+            try:
+                metadata = json.loads(probe.stdout)
+                stream = metadata["streams"][0]
+                duration = float(stream.get("duration") or metadata["format"]["duration"])
+                if int(stream["width"]) > 0 and int(stream["height"]) > 0 and math.isfinite(duration) and duration > 0:
+                    return dest
+            except (ValueError, TypeError, KeyError, IndexError):
+                pass
+        dest.unlink(missing_ok=True)
     return client.download_studio_media(video_url, dest, verify_video=True)
 
 
@@ -547,6 +577,6 @@ def format_image_job_summary_lines(job: dict[str, Any]) -> list[str]:
         if isinstance(res.get("routing_advice"), dict):
             ra = res["routing_advice"]
             lines.append(
-                f"  routing_advice: recommended={ra.get('recommended_mode')} ({ra.get('reason_code')}) — {ra.get('reason_zh')}"
+                f"  routing_advice: recommended={ra.get('recommended_mode')} ({ra.get('reason_code')})"
             )
     return lines
