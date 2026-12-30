@@ -313,7 +313,7 @@ def cmd_asset(args: argparse.Namespace) -> int:
         if action == "promote-run":
             proj = client.get_project(args.project)
             target = common._find_asset(proj, args.asset)
-            payload: dict[str, Any] = {"kind": args.kind}
+            payload: dict[str, Any] = {"kind": args.kind, "source": args.source}
             if args.name is not None:
                 payload["name"] = args.name
             if args.role_note is not None:
@@ -1146,6 +1146,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ast_pr.add_argument("--kind", choices=("user_ref", "character"), default="user_ref")
     ast_pr.add_argument("--name", default=None, help="Optional name for the promoted asset.")
     ast_pr.add_argument("--role-note", default=None, help="Optional role note (defaults to inheriting non-operational source note).")
+    ast_pr.add_argument(
+        "--source",
+        choices=("user_selected", "agent_selected"),
+        default="agent_selected",
+        help="Selection actor recorded in the provenance ledger (default: agent_selected).",
+    )
 
     ast_ed = ast_sub.add_parser("edit", parents=[parent], help="Async /v2/images/edits image edit job (default; falls back to v1 only when configured, supports multi-ref & --dry-run).")
     ast_ed.add_argument("project")
