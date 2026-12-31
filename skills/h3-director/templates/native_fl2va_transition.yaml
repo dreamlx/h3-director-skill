@@ -1,0 +1,64 @@
+project_title: "原生 FL2VA 短提示过渡示范"
+intent_spec:
+  facts:
+    - "已锁定同空间、同光线的首帧与尾帧像素状态。"
+    - "仅用短动作提示词描述起止态之间的自然物理过渡。"
+  conflict: "避免过长静态描述词与首尾参考帧产生矛盾重影。"
+  reveal_order:
+    - "固定机位放下茶杯"
+    - "抬头望向窗外静默收束"
+  ending_beat: "微尘在斜射阳光里缓缓浮动，动作完全落定。"
+
+staging_block:
+  room_geography: "Sunlit quiet wooden tea counter beside a wide garden window."
+  camera_axis: "Locked eye-level static camera with zero dolly or pan."
+  character_blocking: "Single subject seated comfortably behind the wooden counter."
+  prop_wardrobe_state: "Ceramic tea cup placed softly on dark oak tabletop; morning sunlight beam."
+
+assets:
+  - kind: character
+    name: "茶室女子_首帧"
+    role_note: "起始帧：双手捧茶杯靠近桌面"
+    prompt_en: "Authentic East Asian woman in her late 20s wearing a pale beige linen shirt, seated beside a sunlit garden window holding a ceramic cup just above a dark oak counter, gaze lowered calmly, 35mm cinema realism."
+  - kind: character
+    name: "茶室女子_尾帧"
+    role_note: "结束帧：茶杯已放稳，抬眼望向窗外"
+    prompt_en: "Same East Asian woman in her late 20s wearing the exact pale beige linen shirt, seated in the same framing beside the sunlit garden window, ceramic cup resting still on the dark oak counter, gaze lifted calmly toward the window, 35mm cinema realism."
+  - kind: environment
+    name: "晨光茶室"
+    role_note: "原木茶台与庭院窗景空镜（用于单首帧 I2VA 氛围镜）"
+    prompt_en: "Unoccupied quiet wooden tea room in early morning, dark oak counter, simple ceramic cup, soft golden sunbeam slanting through wide glass window onto tabletop, 35mm cinema realism."
+
+shots:
+  - shot_id: 1
+    title_zh: "FL2VA 首尾锁定放杯抬头"
+    story_beat_zh: "同时绑定首帧与尾帧，极简短提示平滑完成放杯抬眼的过渡。"
+    duration: 5
+    shot_size: "MCU"
+    camera_zh: "中近景 MCU，锁定机位 FL2VA"
+    mode: i2v
+    first_frame_name: "茶室女子_首帧"
+    last_frame_name: "茶室女子_尾帧"
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Seated quietly beside the sunlit window holding a ceramic cup just above the oak table."
+    action_en: "She gently sets the ceramic cup down on the table, exhales softly, and lifts her gaze steadily toward the bright window."
+    end_state_en: "Cup rests still in the sunbeam as she gazes calmly outside."
+    audio_en: "Faint ceramic clink on wood, quiet morning room tone, soft breath."
+    music_en: ""
+
+  - shot_id: 2
+    title_zh: "I2VA 窗光尘埃微动收束"
+    story_beat_zh: "单首帧保持机位静止，呈现光线与微尘的细微收尾。"
+    duration: 5
+    shot_size: "CU"
+    camera_zh: "近景 CU，锁定机位 I2VA"
+    mode: i2v
+    first_frame_name: "晨光茶室"
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Quiet sunlit ceramic cup resting on the dark oak table inside a crisp morning sunbeam."
+    action_en: "Light dust motes drift slowly across the diagonal shaft of morning sunlight while a faint curl of warm steam fades upward."
+    end_state_en: "Peaceful motionless tabletop bathed in golden morning light."
+    audio_en: "Hushed room ambience and faint distant birdsong outside glass."
+    music_en: ""

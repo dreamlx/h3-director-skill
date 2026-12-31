@@ -533,7 +533,7 @@ def audit_project_storyboard(
                 "pacing_monotony",
                 [],
                 f"节奏偏平（{'，'.join(reasons)}），成片容易像等效 5 秒幻灯片拼接。",
-                "可在第 4 步将反应/细节镜裁短到 2–3s，或把意境空镜拉长到 7–8s 形成快慢反差。",
+                "可在第 3 步将反应/细节镜裁短到 2–3s，或把意境空镜拉长到 7–8s 形成快慢反差。",
             )
 
     # 7.5 Handoff continuity chain ($0 static check)

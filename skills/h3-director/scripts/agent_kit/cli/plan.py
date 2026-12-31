@@ -306,6 +306,50 @@ def cmd_lexicon(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prompt_cases(args: argparse.Namespace) -> int:
+    from studio_shared.prompt_cases import query_golden_prompt_cases
+
+    res = query_golden_prompt_cases(
+        query=args.query or "",
+        genre=args.genre,
+        mode=args.mode,
+        task_type=args.task,
+        case_id=args.id,
+        limit=args.limit,
+    )
+    if args.list_templates:
+        payload = {
+            "version": res["version"],
+            "templates": res["available_templates"],
+        }
+        lines = [f"Available blueprint templates ({len(payload['templates'])}):"]
+        for tpl in payload["templates"]:
+            lines.append(f"- {tpl}")
+        common._emit(payload, as_json=args.json, text="\n".join(lines))
+        return 0
+
+    lines = [
+        f"Golden Prompt Cases v{res['version']} (matched {res['matched_count']}/{res['total_cases']}, showing {len(res['cases'])}):"
+    ]
+    if not res["cases"]:
+        lines.append(res["fallback_guidance"])
+    for c in res["cases"]:
+        lines.append(f"\n[{c['id']}] {c['title']} ({c['genre']} | {c['task_type']} | {c['tier_hint']})")
+        lines.append(f"  original_intent: {c['original_intent']}")
+        lines.append(f"  must_preserve: {'; '.join(c['must_preserve'])}")
+        role_parts = [f"{r['slot']}={r['role']}" for r in (c.get("asset_roles") or []) if isinstance(r, dict)]
+        if role_parts:
+            lines.append(f"  asset_roles: {'; '.join(role_parts)}")
+        lines.append(f"  why_it_works: {' '.join(str(c['why_it_works']).split())}")
+        lines.append(f"  when_not_to_use: {'; '.join(c['when_not_to_use'])}")
+        req = c["final_device_request"]
+        lines.append(f"  final_device_request ({req['model']} / {req['mode']}): {' '.join(str(req['prompt']).split())}")
+        if c.get("template_file"):
+            lines.append(f"  template_file: {c['template_file']}")
+    common._emit(res, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
 def cmd_framing_catalog(args: argparse.Namespace) -> int:
     if args.online:
         with common.make_client(args) as client:
@@ -882,8 +926,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
         raise StudioClientError("Provide <project|new> or --retry-pass2 <job_id>.")
 
     eff_shots = int(args.shots) if args.shots is not None else 3
+    if not (1 <= eff_shots <= 16):
+        raise StudioClientError("--shots must be an integer between 1 and 16.")
     eff_mode = args.mode if args.mode is not None else "fast"
-    eff_tier = getattr(args, "planner_tier", None) or "free_27b"
+    eff_tier = getattr(args, "planner_tier", None) or "fast_deepseek"
     eff_replace_mode = args.replace_mode if args.replace_mode is not None else "auto"
     reserved_idem_key: str | None = None
     reserved_ledger: Any = None
@@ -1208,6 +1254,19 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     lx.add_argument("--category", choices=("urban_subtext", "action_wuxia", "adult_explicit_tension"), default=None)
     lx.add_argument("--limit", type=int, default=8)
 
+    pc = sub.add_parser(
+        "prompt-cases",
+        parents=[parent],
+        help="$0 offline query of shared Web+CLI golden prompt breakdown cases (returns 1..5, default 2).",
+    )
+    pc.add_argument("query", nargs="?", default="")
+    pc.add_argument("--genre", default=None, help="Filter by genre id (e.g. action_drama, modern_drama, hk_noir).")
+    pc.add_argument("--mode", default=None, help="Filter by mode (r2v, i2v, image_gen, image_edit).")
+    pc.add_argument("--task", default=None, help="Filter by task_type (video_r2v, video_fl2va, image_gen, image_edit).")
+    pc.add_argument("--id", default=None, help="Fetch a single case by exact id.")
+    pc.add_argument("--limit", type=int, default=2, help="Max cases to return (clamped 1..5, default: 2).")
+    pc.add_argument("--list-templates", action="store_true", help="List bundled blueprint YAML templates.")
+
     fc = sub.add_parser("framing-catalog", parents=[parent], help="$0 list of 16 plain-Chinese SVG camera framing cards.")
     fc.add_argument("--category", default=None, help="Filter by Chinese category name (category_zh).")
     fc.add_argument("--online", action="store_true", help="Fetch from Studio GET /api/framing-catalog instead of bundled YAML.")
@@ -1241,15 +1300,15 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     st.add_argument("--resume", action="store_true", help="Resume polling or retry downloads for runs with a known upstream task ID.")
     st.add_argument("--unlock-shot", default=None, help="Explicitly unlock stuck uncertain/unknown_submit local intents for a shot.")
 
-    pl = sub.add_parser("plan", parents=[parent], help="Optional cloud 27B async storyboard planning (or --retry-pass2 checkpoint resume).")
+    pl = sub.add_parser("plan", parents=[parent], help="Cloud async storyboard planning via DS Flash (or --retry-pass2 checkpoint resume).")
     pl.add_argument("project", nargs="?", default=None, help="'new' or existing project_id (omit with --retry-pass2).")
     pl.add_argument("--retry-pass2", default=None, help="Resume a failed director-mode plan job from its Pass 1 checkpoint.")
     pl.add_argument("--story", default=None, help="Raw story text.")
     pl.add_argument("--story-file", default=None, help="UTF-8 file containing raw story text.")
     pl.add_argument("--director-notes", default=None, help="Optional director notes.")
-    pl.add_argument("--shots", type=int, default=None, help="Target shot count (2..16, default: 3).")
+    pl.add_argument("--shots", type=int, default=None, help="Target shot count (1..16, default: 3).")
     pl.add_argument("--mode", choices=("fast", "director"), default=None, help="Planning mode (default: fast).")
-    pl.add_argument("--planner-tier", choices=("free_27b", "fast_deepseek"), default=None, help="Planner model tier (default: free_27b).")
+    pl.add_argument("--planner-tier", choices=("free_27b", "fast_deepseek"), default=None, help="Planner model tier (default: fast_deepseek).")
     pl.add_argument("--budget-usd", type=float, default=None, help="Optional local cumulative project budget cap in USD (enforced for fast_deepseek).")
     pl.add_argument("--target-total-sec", type=int, default=None, help="Optional total runtime budget (10..240s).")
     pl.add_argument(

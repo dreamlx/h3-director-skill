@@ -1,0 +1,82 @@
+project_title: "3 镜微短剧示范"
+intent_spec:
+  facts:
+    - "傍晚的社区书店打烊前，店员把一封未拆开的旧信放在柜台上。"
+    - "来客停住脚步，决定不追问寄信人是谁。"
+  conflict: "是否现在拆开这封等待已久的信。"
+  reveal_order:
+    - "远中景建立书店空间与两人左右站位"
+    - "近景对白推进抉择"
+    - "收回视线、信封留柜台完成留白"
+  ending_beat: "来客推回信封转身走向玻璃门，夕阳余光停在未拆的封口上。"
+
+staging_block:
+  room_geography: "Small neighborhood bookstore counter running left to right, tall wooden shelves behind, warm sunset spilling through front glass."
+  camera_axis: "Stay on the aisle side; clerk always screen-left, visitor always screen-right."
+  character_blocking: "Clerk rests hand lightly near the cream envelope; visitor stands opposite across the counter."
+  prop_wardrobe_state: "Unopened cream paper envelope, dark green canvas apron, camel light jacket."
+
+assets:
+  - kind: character
+    name: "店员"
+    role_note: "深绿帆布围裙，沉稳温和"
+    prompt_en: "Authentic East Asian woman in her early 30s, hair loosely tied back, cream knit top under dark green canvas apron, gentle dusk window light, natural skin texture, 35mm cinema realism."
+  - kind: character
+    name: "来客"
+    role_note: "驼色薄外套，神色克制"
+    prompt_en: "Authentic East Asian man in his early 30s, short neat dark hair, camel lightweight jacket over dark tee, warm late afternoon side light, natural unretouched skin, 35mm cinema realism."
+  - kind: environment
+    name: "社区书店"
+    role_note: "打烊前暖光小书店，无人空镜"
+    prompt_en: "Unoccupied cozy small neighborhood bookstore at dusk, narrow oak counter, tall shelves of books, golden low sunset rays entering through front glass door, soft shadows, 35mm cinema realism."
+
+shots:
+  - shot_id: 1
+    title_zh: "柜台建置与推信"
+    story_beat_zh: "夕阳斜进书店，店员将信封推到柜台中央。"
+    duration: 5
+    shot_size: "MS"
+    camera_zh: "中景 MS，固定机位"
+    mode: r2v
+    asset_names: ["店员", "来客", "社区书店"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Medium two-shot with the clerk on screen-left behind the oak counter and the visitor on screen-right bathed in dusk light."
+    action_en: "The clerk slides an unopened cream envelope gently across the wooden counter and pauses looking steadily at the visitor."
+    end_state_en: "Both hold still with the envelope resting squarely in the warm sunbeam between them."
+    audio_en: "Soft paper slide across wood, quiet bookstore room tone, distant street hush."
+    music_en: ""
+
+  - shot_id: 2
+    title_zh: "近景对白推进"
+    story_beat_zh: "店员短句提醒，来客目光落在封口没有伸手。"
+    duration: 5
+    shot_size: "CU"
+    camera_zh: "近景 CU，浅景深固定"
+    mode: r2v
+    asset_names: ["店员", "社区书店"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Close-up of the clerk screen-left looking off-right toward the visitor, warm golden rim light along her cheek."
+    action_en: "She keeps her posture calm, lowers her eyes briefly to the envelope, then looks back up speaking quietly."
+    end_state_en: "Her gaze remains patient and open waiting for his answer."
+    dialogue_speaker: "店员"
+    dialogue_text: "这次你先决定。"
+    audio_en: "Clear close-miked Mandarin voice, quiet interior room tone, faint wall clock."
+    music_en: ""
+
+  - shot_id: 3
+    title_zh: "推回信封留白收尾"
+    story_beat_zh: "来客轻轻推回信封，平静离开。"
+    duration: 5
+    shot_size: "MS"
+    camera_zh: "中景 MS，轻微拉远"
+    mode: r2v
+    asset_names: ["来客", "店员", "社区书店"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Medium two-shot across the counter with the cream envelope still untouched under warm sunset light."
+    action_en: "The visitor nudges the envelope two inches back toward the clerk, nods once in quiet relief, and turns calmly toward the glass door."
+    end_state_en: "The unopened envelope remains lit softly on the counter as the visitor steps toward dusk light."
+    audio_en: "Subtle paper rustle, soft footsteps on wood, gentle shop door chime."
+    music_en: ""

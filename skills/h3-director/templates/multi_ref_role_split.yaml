@@ -1,0 +1,59 @@
+project_title: "多图职责分工示范"
+intent_spec:
+  facts:
+    - "主角形象来自第一张参考图，目标环境来自第二张空镜参考图。"
+    - "关键道具（黄铜罗盘）独立绑定，明确各图只负责自身维度。"
+  conflict: "多图共同输入时防止脸部背景互串或道具丢失。"
+  reveal_order:
+    - "中景将主角无缝置入新书房环境"
+    - "近景明确举起并端详黄铜罗盘道具"
+  ending_beat: "罗盘指针在暖色台灯下微微停定。"
+
+staging_block:
+  room_geography: "Quiet wooden study desk facing tall rain-lit windows, warm desk lamp on screen-left."
+  camera_axis: "Front three-quarter view keeping desk surface visible below frame center."
+  character_blocking: "Single investigator standing behind the oak desk, leaning slightly forward."
+  prop_wardrobe_state: "Charcoal coat from character ref; brass compass prop kept consistent across shots."
+
+assets:
+  - kind: character
+    name: "调查员"
+    role_note: "仅提供主角五官、发型与深灰大衣，不继承其原背景"
+    prompt_en: "Authentic East Asian man in his mid 30s wearing a tailored dark charcoal wool coat over dark knit sweater, clean neutral background for role isolation, natural skin texture, 35mm cinema realism."
+  - kind: environment
+    name: "木质书房"
+    role_note: "仅提供无人书房空间结构、桌椅材质与暖色台灯主光"
+    prompt_en: "Unoccupied vintage wooden study room at night, wide oak desk with warm brass desk lamp on the left, tall shelves and cool rain-lit window behind, quiet atmospheric shadows, 35mm film realism."
+
+shots:
+  - shot_id: 1
+    title_zh: "人物融合进目标环境"
+    story_beat_zh: "将调查员无缝置入木质书房，桌面摆放黄铜罗盘。"
+    duration: 5
+    shot_size: "MS"
+    camera_zh: "中景 MS，固定微推"
+    mode: r2v
+    asset_names: ["调查员", "木质书房"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Medium shot inside the wooden study where the investigator stands calmly behind the oak desk under warm lamp light."
+    action_en: "He rests both fingertips lightly on the desk edge, then glances down thoughtfully toward the antique brass compass sitting beside the lamp."
+    end_state_en: "Frame settles cleanly linking his silhouette seamlessly to the study shadows and warm key light."
+    audio_en: "Quiet wooden room ambience, faint rain outside window, light fingertip touch on oak."
+    music_en: ""
+
+  - shot_id: 2
+    title_zh: "近景拿起黄铜罗盘"
+    story_beat_zh: "聚焦道具交互与手部材质反光。"
+    duration: 5
+    shot_size: "CU"
+    camera_zh: "近景 CU，浅景深稳拍"
+    mode: r2v
+    asset_names: ["调查员", "木质书房"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Close-up framing the investigator's hands and torso beside the warm lamp inside the wooden study."
+    action_en: "He lifts the small antique brass compass slowly into the warm amber pool, tilting it once so the glass face catches a crisp reflection."
+    end_state_en: "Compass needle settles calmly inside the illuminated brass bezel."
+    audio_en: "Subtle metallic click, soft coat fabric rustle, hushed rain backdrop."
+    music_en: ""

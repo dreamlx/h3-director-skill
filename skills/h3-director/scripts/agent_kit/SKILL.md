@@ -28,9 +28,13 @@ Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Always run
 ```bash
 CLI=".venv/bin/python agent_kit/studio_cli.py"
 $CLI audit-plan agent_kit/templates/hk_noir_60s.yaml --offline
+$CLI prompt-cases "15s 单镜" --limit 2 --json
+$CLI prompt-cases --list-templates
 $CLI framing-catalog --category "对白与特写" --json
 $CLI lexicon "压抑 难过" --category urban_subtext
 ```
+
+> Before authoring a new blueprint or image edit prompt, query 1–2 relevant entries with `prompt-cases` (by genre/mode/task; never dump all cases into context). Check `when_not_to_use` and borrow ONLY camera/pacing/asset-role technique—never copy example character names or plot. If no case matches, proceed normally from first principles.
 
 For authenticated server commands, pass credentials via environment variables only (never on the CLI):
 

@@ -1,0 +1,55 @@
+project_title: "演员定妆与单图运镜示范"
+intent_spec:
+  facts:
+    - "冷灰低饱和柔和背景下，暖橙轮廓逆光勾勒主角骨相与发丝。"
+    - "使用单图 r2v 完成稳定流畅的慢推近运镜。"
+  conflict: "展示如何在不丢失身份细节与不产生撕裂重影的前提下完成运镜。"
+  reveal_order:
+    - "演员定妆中景建立五官、肤质与光影"
+    - "单图 r2v 缓推至近景情绪眼神"
+  ending_beat: "镜头停留在柔和逆光勾边的清晰眼神特写上。"
+
+staging_block:
+  room_geography: "Minimalist studio space with soft low-saturation cool-gray backdrop and tall window side light."
+  camera_axis: "Straight-on dolly axis advancing smoothly toward eye level."
+  character_blocking: "Single adult subject standing calmly centered beside the warm rim source."
+  prop_wardrobe_state: "Dark charcoal silk dress, minimal jewelry, clean matte-luminous skin."
+
+assets:
+  - kind: character
+    name: "主演定妆"
+    role_note: "冷灰雾感背景 + 侧后暖橙轮廓逆光定妆锚点"
+    prompt_en: "Candid cinema lead casting portrait of an East Asian adult woman in her late 20s wearing a dark charcoal silk dress. Soft low-saturation cool-gray misty background, gentle natural frontal fill preserving true skin tone, warm amber-orange rim light tracing strictly along hair strands, jaw edge, and shoulders from behind-side. Fine visible pores, delicate peach fuzz, dry matte-luminous skin texture, zero oily plastic sheen, low-contrast 35mm film grain, shallow depth of field, sharp focus on eyes."
+
+shots:
+  - shot_id: 1
+    title_zh: "冷灰逆光中景缓推"
+    story_beat_zh: "单图 r2v 从中景平滑推近，保留冷灰底与暖橙轮廓光。"
+    duration: 5
+    shot_size: "MS"
+    camera_zh: "中景 MS，单图 r2v 稳定慢推"
+    mode: r2v
+    asset_names: ["主演定妆"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Medium shot matching the cool-gray misty studio backdrop and warm amber side-back rim light framing the subject calmly."
+    action_en: "Over 5 seconds the camera glides steadily forward on a smooth dolly while the subject inhales gently and softens her gaze toward the lens."
+    end_state_en: "Intimate close-up holding sharp focus on her eyes with warm rim light glowing along her hair edge."
+    audio_en: "Quiet studio room tone and faint calm breath."
+    music_en: ""
+
+  - shot_id: 2
+    title_zh: "微侧转头眼神定格"
+    story_beat_zh: "单图 r2v 轻微环绕侧移，展示立体骨相与真实皮肤透光。"
+    duration: 5
+    shot_size: "CU"
+    camera_zh: "近景 CU，单图 r2v 轻微弧线侧移"
+    mode: r2v
+    asset_names: ["主演定妆"]
+    trim_start_sec: 0.0
+    trim_end_sec: 5.0
+    start_state_en: "Close-up retaining the exact cool-gray backdrop and natural directional lighting along cheek and jaw."
+    action_en: "Camera drifts slightly rightward in a subtle arc while the subject turns her chin marginally toward the warm key, eyes remaining steady."
+    end_state_en: "Clean cinema profile-three-quarter frame held motionless with natural skin sheen."
+    audio_en: "Subtle room ambience and faint silk fabric hush."
+    music_en: ""

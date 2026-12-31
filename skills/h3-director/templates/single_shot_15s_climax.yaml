@@ -1,0 +1,44 @@
+project_title: "15s 单镜爆发示范"
+intent_spec:
+  facts:
+    - "排练厅熄掉顶灯，只留一束冷白斜光落在舞台中央。"
+    - "主角蹲在木地板上沉默蓄势，随后在 15 秒内完成起身爆发与静止收束。"
+  conflict: "主角必须在一次不切镜的连续呼吸里把压抑释放出来并重新控制自己。"
+  reveal_order:
+    - "静止蓄势与手部抓地细节"
+    - "突然发力冲出并伴随跟拍推进"
+    - "急停喘息与光柱落定"
+  ending_beat: "动作骤停在斜光边缘，呼吸声回落到空厅寂静。"
+
+staging_block:
+  room_geography: "Empty minimalist wooden rehearsal hall with tall side windows and a single crisp shaft of daylight."
+  camera_axis: "Single continuous camera gliding smoothly along the side arc without crossing behind the pillar."
+  character_blocking: "Lead starts crouched screen-center, lunges diagonally across the floor, and stops breathing hard near the sunlit wall."
+  prop_wardrobe_state: "Loose dark cotton training clothes, chalk dust on floorboards, zero extra props."
+
+assets:
+  - kind: character
+    name: "舞者"
+    role_note: "深灰棉质练功服，利落短发，克制硬朗骨相"
+    prompt_en: "Authentic East Asian adult dancer in late 20s, sharp focused eyes, dark cotton training shirt and loose trousers, subtle sweat sheen, soft directional daylight, natural unretouched skin texture, 35mm cinema realism."
+  - kind: environment
+    name: "排练厅"
+    role_note: "空旷木地板排练厅，单一冷白斜光柱"
+    prompt_en: "Unoccupied spacious minimalist wooden rehearsal hall, matte oak floorboards with faint chalk scuffs, single diagonal shaft of cool daylight cutting through dark shadows, dust motes suspended in air, 35mm film realism."
+
+shots:
+  - shot_id: 1
+    title_zh: "15秒一镜到底蓄势与爆发"
+    story_beat_zh: "从低伏蓄势到骤然爆发位移，最后在光柱边缘急停喘息。"
+    duration: 15
+    shot_size: "MS"
+    camera_zh: "中景 MS，单镜连续缓推跟拍"
+    mode: r2v
+    asset_names: ["舞者", "排练厅"]
+    trim_start_sec: 0.0
+    trim_end_sec: 15.0
+    start_state_en: "Crouched still on the matte wooden floor under a single diagonal light beam, palms pressing quietly against the oak boards."
+    action_en: "0-5s: Breathing deepens and shoulders coil slowly with zero wasted motion. 5-10s: Sudden explosive lunge and sweeping turn across the room as the camera tracks forward smoothly in one continuous take. 10-15s: Stops abruptly at the edge of the light shaft, dust swirling while breathing gradually settles."
+    end_state_en: "Standing tense yet motionless at the light edge, eyes locked straight ahead as dust settles."
+    audio_en: "Quiet wooden hall room tone, sharp shoe scuff on oak, forceful exhale turning into slow steady breathing."
+    music_en: ""

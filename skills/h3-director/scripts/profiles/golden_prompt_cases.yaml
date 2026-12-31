@@ -1,0 +1,482 @@
+version: "1.0.0"
+description: >
+  Shared Web + CLI golden prompt breakdown library (text/YAML only, zero binary media).
+  Each case records original intent, must-preserve invariants, asset roles, director additions,
+  why it works, when not to use, and the final device-facing request.
+fallback_guidance: >
+  No matching golden case was found. Proceed normally from first principles: keep the user's
+  explicit subjects, dialogue, shot count, and constraints verbatim; assign clear roles to each
+  reference image; prefer 1-ref r2v for moving camera shots and i2v for fixed-camera acting or
+  exact tail-frame continuation.
+
+cases:
+  - id: single_shot_15s_climax
+    title: "15s 单镜爆发（节奏递进 + 动作闭环）"
+    genre: action_drama
+    task_type: video_r2v
+    mode: r2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "Split a continuous 15s single take into 0-5s buildup, 5-10s peak motion, and 10-15s settled aftermath using r2v tracking; avoid multi-room jumps."
+    keywords:
+      - "15s"
+      - "单镜"
+      - "一镜到底"
+      - "爆发"
+      - "情绪递进"
+      - "动作"
+      - "single shot"
+      - "climax"
+      - "one take"
+      - "continuous"
+    original_intent: "用一条 15 秒连续镜头拍出角色从极度克制到突然爆发、再落回死寂的完整情绪弧线。"
+    must_preserve:
+      - "严格保持单镜连续时间轴，不切镜、不跳跃空间。"
+      - "情绪与动作按 0-5s 蓄势 / 5-10s 爆发 / 10-15s 收束三拍递进。"
+      - "物理接触与道具位移前后一致，末尾停在明确可辨识的静止余波。"
+    asset_roles:
+      - slot: "<Picture 1>"
+        role: "主角形象与核心服装锚点（保持五官、发型、主衣着）"
+        allow_change: "允许面部表情、呼吸节奏、汗水湿发与肢体姿态随爆发变化"
+      - slot: "<Picture 2>"
+        role: "单一封闭空间与主光源氛围锚点"
+        allow_change: "允许光影随人物位移产生自然遮挡与局部反光，不换场景"
+    director_additions:
+      - addition: "显式写出三段时间戳（0-5s / 5-10s / 10-15s）和物理重心转移"
+        reason: "长时长单镜若只写抽象形容词，模型会在 6-10s 失速或重复原地动作"
+      - addition: "爆发动作改用 r2v 配合缓推/跟随运镜，结尾留 2-3s 静止喘息"
+        reason: "相比 i2v，r2v 对大幅位移与运镜更稳定，避免末尾急切断气"
+      - addition: "环境声与动作拟音分句写明，禁堆无关背景音乐"
+        reason: "克制音景能放大爆发瞬间的物理冲击力与留白张力"
+    why_it_works: >
+      三段式时间戳将 15 秒拆解为可执行物理节奏，r2v 在保留身份与空间的同时允许连续推拉运镜与剧烈肢体位移，
+      结尾的静止余波给观众情绪落点并方便后期裁切。
+    when_not_to_use:
+      - "需要跨房间跳场或多角色复杂正反打对白时，不要硬塞进单条 15 秒镜头。"
+      - "高露肤大动作不要用 Turbo4 480P 评判皮肤质感，改用 Turbo8 768P 或 Final 768P。"
+      - "用户已提供逐秒动作或完整原生 H3 提示词时，不要强套默认三拍模板。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "r2v"
+      duration_sec: 15
+      resolution: "768P"
+      prompt: >
+        The subject from <Picture 1> moves inside the interior space from <Picture 2> in one continuous 15-second take.
+        0-5s: Medium shot holding still as breathing slows and fingers tighten quietly around the prop on the table.
+        5-10s: Sudden decisive weight shift and sweeping forward motion as the camera tracks smoothly into a tighter frame, capturing full physical momentum and kinetic tension without cuts.
+        10-15s: Motion stops abruptly; dust and fabric settle as the camera holds on the quiet aftermath and steady breathing.
+        Audio: low room tone, rising cloth friction and breath, one crisp physical impact, fading back into quiet ambience. No music, no on-screen text.
+    template_file: "agent_kit/templates/single_shot_15s_climax.yaml"
+
+  - id: three_shot_mini_drama
+    title: "3 镜微短剧（建置 → 冲突推进 → 留白收尾）"
+    genre: modern_drama
+    task_type: video_r2v
+    mode: r2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "Use distinct shot sizes (setup -> dialogue close-up -> aftermath) with locked screen-left/screen-right axis and one concise beat per shot; preserve spoken lines verbatim."
+    keywords:
+      - "3镜"
+      - "三镜"
+      - "短剧"
+      - "对白"
+      - "正反打"
+      - "冲突"
+      - "dialogue"
+      - "three shot"
+      - "mini drama"
+      - "story arc"
+    original_intent: "用最经济的 3 个镜头完成一个有对白、有关系转折、有收尾余韵的完整短剧片段。"
+    must_preserve:
+      - "严格保留用户原句对白与说话人归属，不改写台词原意。"
+      - "三镜景别形成明显拉开（如 LS/MS → MCU/CU → MS/LS），避免同景别跳切。"
+      - "角色站位轴线（左/右）与服装道具跨三镜一致。"
+    asset_roles:
+      - slot: "<Picture 1>"
+        role: "角色 A 形象与固定服装"
+        allow_change: "允许视线、口型、微表情与手势随对白自然变化"
+      - slot: "<Picture 2>"
+        role: "角色 B 形象与固定服装"
+        allow_change: "允许反应表情与轻微身体倾角变化"
+      - slot: "<Picture 3>"
+        role: "共享场景空间锚点（无人空镜）"
+        allow_change: "允许镜头景别与景深变化，不改变主陈设与主光源方向"
+    director_additions:
+      - addition: "给每镜指定单一戏剧节拍与一条主要动作，控制单镜对白在时长内说得完"
+        reason: "3 镜短剧最常见失败是单镜塞太多动作或长句导致语速失真与截断"
+      - addition: "明确左右站位（screen-left / screen-right）和视线方向"
+        reason: "防止切镜后角色轴线翻转造成观众空间混乱"
+      - addition: "优先用 Turbo8 768P 或先 480P 走位验证后仅升级关键对白镜"
+        reason: "兼顾试错成本与人脸/口型可读性"
+    why_it_works: >
+      三幕压缩结构让每镜各司其职（建空间、推对白、给余波），清晰的景别跳跃与轴线锁定让少量镜头就具备成片叙事感，
+      且天然便于后期 SRT 软字幕与 L-Cut 声音衔接。
+    when_not_to_use:
+      - "原故事含 4 个以上转折点或多人混战时，不要强压成 3 镜。"
+      - "只需要单个视觉氛围镜或动作测试时，优先走 1 镜直拍而非凑满 3 镜。"
+      - "角色未锁脸且对白超过 2 句时，先定妆再进视频生成。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "r2v"
+      duration_sec: 5
+      resolution: "768P"
+      prompt: >
+        subject_definitions:
+        <Subject 1> Speaker A from <Picture 1>, standing screen-left.
+        <Subject 2> Speaker B from <Picture 2>, standing screen-right.
+
+        summary:
+        Concise dramatic exchange inside <Picture 3> keeping exact screen sides and wardrobe continuity.
+
+        retention_analysis:
+        Keep both faces, exact outfits, lighting direction, and screen sides consistent. No on-screen text.
+
+        detailed_description:
+        [Shot 1] Locked eye-level medium two-shot. 0-1.5s: <Subject 1> turns eyes toward <Subject 2>. 1.5-4s: <Subject 1> speaks calmly <d>[Mandarin] 这次你先决定。</d> 4-5s: <Subject 2> holds stillness without speaking.
+
+        overall_soundscape:
+        Natural indoor room tone, faint fabric movement, clear close-miked Mandarin dialogue.
+
+        non_diegetic_music:
+        No background music.
+    template_file: "agent_kit/templates/three_shot_mini_drama.yaml"
+
+  - id: actor_casting_portrait
+    title: "演员级质感定妆（冷灰雾底 + 暖橙轮廓逆光）"
+    genre: portrait_casting
+    task_type: image_gen
+    mode: image_gen
+    tier_hint: "MiniMax-H3-Image"
+    director_method: "Separate subject from low-saturation backdrop using soft directional fill and warm side-back rim light; describe restrained fine skin pores and avoid rash or blue-green vein terms."
+    keywords:
+      - "定妆"
+      - "人像"
+      - "肖像"
+      - "演员"
+      - "肤质"
+      - "逆光"
+      - "portrait"
+      - "casting"
+      - "skin texture"
+      - "rim light"
+    original_intent: "生成自然、立体、去油腻塑料感的演员定妆照，作为后续多镜视频的一致身份锚点。"
+    must_preserve:
+      - "保持真实骨相、自然肤质毛孔与克制柔和的眼神高光。"
+      - "避免过度磨皮、油亮塑料高光或夸张影楼平光。"
+      - "默认出无文字纯净定妆画面，便于跨镜复用。"
+    asset_roles:
+      - slot: "text_only"
+        role: "无参考图从零建立角色基础形象与服装质感"
+        allow_change: "若用于海报/带文字画面，须走 --raw-prompt 跳过默认无字句"
+    director_additions:
+      - addition: "冷灰低饱和柔和背景 + 侧后暖橙轮廓逆光 + 自然柔光正补"
+        reason: "分离人物轮廓并压低杂乱背景饱和度，为后续视频留出干净的材质与光影参照"
+      - addition: "使用克制肤质词（fine visible pores, delicate peach fuzz, matte-luminous texture）"
+        reason: "在 H3-Image 上实测自然干净；严禁照搬 rash 或 blue-green capillaries 等易过度放大成红斑青筋的词"
+    why_it_works: >
+      侧后逆光建立三维立体感，低饱和冷灰背景减少后续视频 r2v 绑定时的背景杂色干扰，克制的胶片颗粒与自然毛孔描述
+      避开 AI 油腻假脸与跨模型肤质负词陷阱。
+    when_not_to_use:
+      - "日常居家、正午户外或明确高明度喜剧题材不要强套冷灰雾化背景。"
+      - "海报或需要画内排版文字时不要走默认无字编译，改用 --raw-prompt。"
+      - "已经满意真人实拍定妆图时，不要盲目用 AI 重生成替换原图。"
+    final_device_request:
+      model: "MiniMax-H3-Image"
+      mode: "image_gen"
+      n: 2
+      output_format: "png"
+      prompt: >
+        Candid cinema lead casting portrait of an East Asian adult woman in her late 20s wearing a dark charcoal silk dress.
+        Soft low-saturation cool-gray misty background, gentle natural frontal fill preserving true skin tone,
+        warm amber-orange rim light tracing strictly along hair strands, jaw edge, and shoulders from behind-side.
+        Fine visible pores, delicate peach fuzz, dry matte-luminous skin texture, zero oily plastic sheen,
+        low-contrast 35mm film grain, shallow depth of field, sharp focus on eyes.
+    template_file: "agent_kit/templates/actor_casting_portrait_showcase.yaml"
+
+  - id: single_ref_r2v_camera_move
+    title: "单图 r2v 流畅运镜（防 i2v 推拉重影撕裂）"
+    genre: camera_motion
+    task_type: video_r2v
+    mode: r2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "Prefer 1-ref r2v over i2v for push-in/dolly/orbit/OTS camera moves and explicitly restate any background layout that should be kept."
+    keywords:
+      - "单图"
+      - "运镜"
+      - "推镜"
+      - "环绕"
+      - "越肩"
+      - "防重影"
+      - "push in"
+      - "dolly"
+      - "orbit"
+      - "camera move"
+    original_intent: "基于一张已经定好的剧照/定妆图，做出干净自然的慢推、环绕或越肩运镜视频。"
+    must_preserve:
+      - "保持参考图人物五官、发型、肤色与当前服装一致。"
+      - "单一主体与明确可见的背景布局，不写与参考图冲突的静态脸部形容词。"
+      - "动作幅度与时长匹配，不强制在 5 秒内完成跨空间瞬移。"
+    asset_roles:
+      - slot: "<Picture 1>"
+        role: "唯一主体与造型锚点（通过 r2v 注入，不硬锁首帧像素）"
+        allow_change: "允许镜头角度推近、轻微环绕与自然重排构图"
+    director_additions:
+      - addition: "主动选用 1-ref r2v 而非单首帧 i2v 来承载推拉/环绕/越肩运镜"
+        reason: "实测明显运镜在 i2v 上易出现重影与撕裂，1-ref r2v 在大运镜下结构稳定得多"
+      - addition: "在正文中显式复述需要保留的环境背景与光线特征"
+        reason: "r2v 默认不强锁参考图背景，未写出的雾气/室内陈设可能会被模型替换"
+    why_it_works: >
+      将参考图作为语义身份锚点（Ref2VA）而非逐像素首帧锁，释放了模型重绘透视视差的能力，从而自然完成慢推、
+      越肩和轻微环绕而避免拖影撕裂。
+    when_not_to_use:
+      - "必须精确无缝衔接上一镜尾帧像素（如硬接续长镜头）时，改用 i2v（FL2VA/L2VA）。"
+      - "固定机位纯微表情对话优先评估 i2v 或 r2v 静态锁机位，不强加无意义推拉。"
+      - "用户已指定多图构图时不要强行缩减为单图。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "r2v"
+      duration_sec: 5
+      resolution: "768P"
+      prompt: >
+        The adult subject in <Picture 1> is the only subject. Keep face, hairstyle, skin tone, and outfit consistent with the reference picture.
+        Standing beside a softly lit tall window in a quiet minimalist studio, matching the subtle cool-gray backdrop and warm side-back rim light.
+        Slow steady dolly push-in from medium shot toward a tight close-up over 5 seconds as the subject exhales softly and shifts gaze calmly toward the lens.
+        Realistic motion, stable anatomy and perspective parallax. Audio: quiet room tone and faint breath. No music, no on-screen text.
+    template_file: "agent_kit/templates/actor_casting_portrait_showcase.yaml"
+
+  - id: multi_ref_role_split
+    title: "多图职责分工（人物 / 场景 / 道具不串位）"
+    genre: multi_ref_staging
+    task_type: video_r2v
+    mode: r2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "Assign each reference image one orthogonal role (identity, environment, or prop), exclude unwanted source backgrounds, and re-compile indices whenever order changes."
+    keywords:
+      - "多图"
+      - "职责分工"
+      - "人物场景"
+      - "道具"
+      - "换装"
+      - "multi ref"
+      - "role split"
+      - "binding"
+      - "prop"
+    original_intent: "同时传入多张参考图时，让模型清楚哪张图负责谁的脸、哪张负责环境、哪张负责关键道具。"
+    must_preserve:
+      - "<Picture N> 序号与实际上传/绑定参考图顺序严格对齐。"
+      - "每张图仅承担单一清晰职责，显式说明允许变化的部分。"
+      - "不要把角色参考图里的杂乱背景一起继承到目标场景中。"
+    asset_roles:
+      - slot: "<Picture 1>"
+        role: "主角脸部、发型与基础体型"
+        allow_change: "允许姿态、表情与光线按目标场景重新融合"
+      - slot: "<Picture 2>"
+        role: "目标环境空间、材质与主光源方向（无人空镜）"
+        allow_change: "允许景别与透视变化，保持布局稳定"
+      - slot: "<Picture 3>"
+        role: "关键手持道具的形状与材质"
+        allow_change: "允许跟随手部产生自然角度与高光变化"
+    director_additions:
+      - addition: "为每张参考图单独写明 <Subject K> 与 retention_analysis，并声明只取道具/脸部而非原图背景"
+        reason: "多图无职责约束时最容易发生脸型互串、背景拼接或道具凭空消失"
+      - addition: "参考图顺序变动后重新经 preflight 编译生成 <Picture N>"
+        reason: "禁止手工写死脱离绑定数组顺序的旧编号"
+    why_it_works: >
+      显式职责表把多模态条件从“混成一团的风格灵感”拆成正交可控的变量（身份、空间、道具），显著降低身份串位与
+      错误继承旧背景的概率。
+    when_not_to_use:
+      - "四张图本身表达的是同一动作的先后时间端点时，不要按“人物/场景/道具”误拆。"
+      - "只有 1 张完整剧照且不需要替换环境/道具时，用单图 r2v 更简洁稳定。"
+      - "不要在纯无人空镜上强挂人物参考槽位。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "r2v"
+      duration_sec: 5
+      resolution: "768P"
+      prompt: >
+        subject_definitions:
+        <Subject 1> Lead character from <Picture 1>, taking identity, hair, and outfit only (do not inherit background from <Picture 1>).
+
+        summary:
+        Inside the environment defined by <Picture 2>, <Subject 1> picks up and inspects the prop defined by <Picture 3>.
+
+        retention_analysis:
+        Keep <Subject 1>'s face and outfit consistent with <Picture 1>, room layout and lighting consistent with <Picture 2>, and prop shape/material consistent with <Picture 3>.
+
+        detailed_description:
+        [Shot 1] Eye-level medium shot inside <Picture 2>. 0-2s: <Subject 1> stands at the table looking down. 2-5s: <Subject 1> lifts the prop from <Picture 3> slowly toward the light and pauses calmly.
+
+        overall_soundscape:
+        Soft interior ambience, gentle tabletop lift sound, subtle fabric rustle.
+
+        non_diegetic_music:
+        No background music.
+    template_file: "agent_kit/templates/multi_ref_role_split.yaml"
+
+  - id: local_edit_protect_base
+    title: "局部改图保护法（锁主图 · 单目标精准修改）"
+    genre: local_image_edit
+    task_type: image_edit
+    mode: image_edit
+    tier_hint: "MiniMax-H3-Image"
+    director_method: "Structure local edits with explicit KEEP EXACTLY and CHANGE ONLY sections targeting one single attribute per pass."
+    keywords:
+      - "改图"
+      - "局部修改"
+      - "保护"
+      - "锁脸"
+      - "换衣服"
+      - "背景不变"
+      - "image edit"
+      - "preserve"
+      - "local edit"
+      - "inpaint"
+    original_intent: "在已满意的人物定妆图上，只改一个具体细节（例如换外套颜色或加一件道具），同时完全保留人脸、构图和背景。"
+    must_preserve:
+      - "明确锁定底图人物五官、表情、发型、体型、站姿与相机机位。"
+      - "明确锁定背景环境、光照方向、阴影与整体胶片色温。"
+      - "每次编辑尽量只改 1 个目标维度，降低连带漂移。"
+    asset_roles:
+      - slot: "edit_base (#1)"
+        role: "已通过审核的编辑底图（提供人脸、姿态、构图与未修改区域）"
+        allow_change: "仅允许用户点名的单一局部目标（如指定衣物或手持道具）变更"
+      - slot: "style_or_item_ref (#2, optional)"
+        role: "仅提供待替换衣物/道具的材质与外形参考"
+        allow_change: "不得带入 #2 的人物脸部或背景"
+    director_additions:
+      - addition: "用显式 Keep / Change 两段式写出保护清单与唯一改动项"
+        reason: "只写想要的新元素而不锁保持项时，模型容易顺手换脸、改光线或篡改未提及配饰（如围裙变色）"
+      - addition: "保持衣物同名同层表述，避免模糊代词"
+        reason: "例如明确写 dark wool coat 替换为 camel trench coat，不笼统写 change clothes"
+    why_it_works: >
+      Keep / Change 双段边界把模型注意力集中在单一局部修改区域，配合底图与辅助参考图的显式职责隔离，大幅减少
+      改一处坏全身的返工成本。
+    when_not_to_use:
+      - "需要彻底改变机位、全身动作或跨场景重新构图时，直接重新生图而非强行局部编辑。"
+      - "不要一次叠加 4-5 项无关改动，易触发底图细节塌陷。"
+      - "仅在讨论方案或评估缺陷时，不要把评价对象自动当成待覆盖编辑底图。"
+    final_device_request:
+      model: "MiniMax-H3-Image"
+      mode: "image_edit"
+      n: 2
+      output_format: "png"
+      prompt: >
+        Edit image #1 strictly.
+        KEEP EXACTLY: the same person's face, expression, eyes, hair, skin texture, body pose, hand position, camera framing, lighting direction, shadows, background architecture, and overall film color grade.
+        CHANGE ONLY: replace the dark wool jacket with a tailored navy linen blazer while keeping the white inner shirt untouched. Match existing lighting, folds, and contact shadows seamlessly. Zero extra accessories, zero text.
+
+  - id: native_fl2va_short_prompt
+    title: "原生 FL2VA 短提示（首尾锁定 · 纯净动作过渡）"
+    genre: fl2va_transition
+    task_type: video_fl2va
+    mode: i2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "When start and end pixels are locked in i2v/FL2VA, keep prompts short and action-focused with locked camera; avoid duplicating static appearance text."
+    keywords:
+      - "fl2va"
+      - "i2v"
+      - "首尾帧"
+      - "短提示"
+      - "过渡"
+      - "固定机位"
+      - "first frame"
+      - "last frame"
+      - "transition"
+    original_intent: "已知精确首帧（或首尾双帧），用干净克制的短动作提示词平滑完成起止态过渡。"
+    must_preserve:
+      - "首帧与尾帧必须同空间、同主体、同画幅比例（ratio=adaptive）。"
+      - "提示词只描述从首帧到尾帧之间的物理过渡动作与声音，不重抄静态外观。"
+      - "机位保持静止或极轻微自然浮动，禁止强写大推拉环绕。"
+    asset_roles:
+      - slot: "first_frame"
+        role: "起始像素状态锚点"
+        allow_change: "仅按动作物理路径演进"
+      - slot: "last_frame"
+        role: "终止像素状态锚点（可选；无尾帧时为 I2VA）"
+        allow_change: "与首帧构成平滑可达的起止态"
+    director_additions:
+      - addition: "剥离重复的服装/背景长形容词，用短动词串写清重心、手部与视线变化"
+        reason: "首尾图像本身已给出完整像素外观，过多静态文字反而与参考帧打架并诱发形变"
+      - addition: "严守 i2v 与音频/参考视频的硬互斥，避免 409 mode_binding_conflict"
+        reason: "需要声线锁或参考视频时应改回 r2v 路线"
+    why_it_works: >
+      精简短提示把控制权交还给已锁定的首尾像素帧，让视频模型专注插值真实的物理运动、眨眼与衣料惯性，
+      生成更干净、更少重影的接续镜头。
+    when_not_to_use:
+      - "首帧是无人空镜而动作要求角色已在画内活动时，不要用 i2v。"
+      - "需要明显推镜、摇镜、环绕或越肩调度时，改用 1-ref r2v。"
+      - "首尾帧分属不同房间或光影矛盾时，拆成两镜并加硬切而非强插值。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "i2v"
+      duration_sec: 5
+      resolution: "768P"
+      prompt: >
+        Smoothly transition from the opening frame to the ending frame with a locked camera.
+        She gently sets the ceramic cup down on the wooden counter, exhales softly, and raises her gaze steadily toward the window as light dust drifts quietly in the sunbeam.
+        Audio: faint ceramic clink, quiet indoor ambience, soft breath. No music, no on-screen text.
+    template_file: "agent_kit/templates/native_fl2va_transition.yaml"
+
+  - id: hk_noir_dialogue_subtext
+    title: "港岛雨夜潜台词（克制对白 + 冷暖光源对撞）"
+    genre: hk_noir
+    task_type: video_r2v
+    mode: r2v
+    tier_hint: "MiniMax-H3-Turbo8 768P"
+    director_method: "Translate abstract emotional tone into observable lighting color contrast, restrained micro-actions, short subtext dialogue pauses, and layered diegetic ambience."
+    keywords:
+      - "港风"
+      - "雨夜"
+      - "潜台词"
+      - "胶片"
+      - "悬疑"
+      - "霓虹"
+      - "noir"
+      - "subtext"
+      - "rain"
+      - "neon"
+    original_intent: "以克制的肢体停顿、冷暖对撞光影和短句对白营造高情绪密度的电影感悬疑对话戏。"
+    must_preserve:
+      - "角色对白短促克制，保留留白和眼神停顿。"
+      - "保持统一的冷绿/冷青外景反光与暖琥珀室内主光色温关系。"
+      - "角色动作小而有重量感（放物、收伞、抬眼），避免浮夸舞台表情。"
+    asset_roles:
+      - slot: "<Picture 1>"
+        role: "角色与潮湿衣物质感锚点"
+        allow_change: "允许呼吸、视线偏移与微妙面部光影变化"
+      - slot: "<Picture 2>"
+        role: "冷暖光源对撞的雨夜室内空间锚点（无人空镜）"
+        allow_change: "允许窗面雨滴与霓虹光斑自然流动"
+    director_additions:
+      - addition: "用具体光色与物理动作（冷绿窗光、琥珀台灯、钢表滑过玻璃）替代抽象词“有氛围/王家卫风”"
+        reason: "可观测光学与道具行为比抽象导演名字更容易稳定执行"
+      - addition: "纯实景环境音（细雨、挂钟、远港汽笛）支撑静默对白，不强压浓重配乐"
+        reason: "低密度环境声更能凸显克制对白与停顿张力"
+    why_it_works: >
+      将抽象“情绪/氛围”转译为可拍的光源色温、道具动作与环境声层级，使短句潜台词在无需复杂特效的情况下自然成立。
+    when_not_to_use:
+      - "用户写的是明快喜剧、现代白昼办公或纯古代仙侠题材时，不要照搬霓虹雨夜与港风色温。"
+      - "不要把本范例中的人物名、钟表店或钢表道具复制到其他题材故事中。"
+    final_device_request:
+      model: "MiniMax-H3-Turbo8"
+      mode: "r2v"
+      duration_sec: 7
+      resolution: "768P"
+      prompt: >
+        subject_definitions:
+        <Subject 1> Character from <Picture 1>, wearing damp muted attire in warm side lighting.
+
+        summary:
+        Restrained noir close-up inside <Picture 2>, balancing cool green window reflection against a warm amber desk lamp.
+
+        retention_analysis:
+        Preserve face, hair dampness, wardrobe texture, and lighting contrast. No on-screen text.
+
+        detailed_description:
+        [Shot 1] Close-up, shallow depth of field with gentle handheld breathing. 0-3s: <Subject 1> keeps gaze lowered beside the warm lamp pool. 3-5.5s: Slowly raises eyes toward the rain-streaked glass and delivers <d>[Mandarin] 表还是停着的。</d> 5.5-7s: Holds silent eye contact as neon flickers softly across the glass.
+
+        overall_soundscape:
+        Steady rain tapping glass, quiet mechanical wall clock ticking, soft room tone.
+
+        non_diegetic_music:
+        No background music.
+    template_file: "agent_kit/templates/hk_noir_60s.yaml"
