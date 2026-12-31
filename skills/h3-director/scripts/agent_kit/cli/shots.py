@@ -771,7 +771,26 @@ def cmd_image_job(args: argparse.Namespace) -> int:
                         client, ledger, args.idempotency_key, expected_intent=expected_intent
                     )
                 else:
-                    job = client.get_image_job_by_key(args.idempotency_key)
+                    try:
+                        job = client.get_image_job_by_key(args.idempotency_key)
+                    except StudioClientError as exc:
+                        if exc.status_code == 404 or exc.code == "not_found":
+                            next_step = (
+                                "Run `studio status PROJECT --json` to list known image jobs "
+                                "for a project, or verify the idempotency key."
+                            )
+                            raise StudioClientError(
+                                f"{exc} Next step: {next_step}",
+                                status_code=404,
+                                code="not_found",
+                                context={
+                                    "idempotency_key": args.idempotency_key,
+                                    "next_step": next_step,
+                                },
+                                transport_status=exc.transport_status,
+                                error_status=exc.error_status,
+                            ) from exc
+                        raise
                     if not common._usable_image_receipt(job):
                         raise StudioClientError(
                             f"Image job lookup did not return a usable receipt. Check `{common.image_job_lookup_command(args.idempotency_key)}`.",

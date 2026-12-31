@@ -179,6 +179,18 @@ def cmd_audit_plan(args: argparse.Namespace) -> int:
                     server_cfg = client.config()
             except Exception:
                 server_cfg = None
+    elif (
+        args.offline
+        or "/" in target
+        or "\\" in target
+        or p.suffix.lower() in {".yaml", ".yml", ".json"}
+        or p.exists()
+    ):
+        raise StudioClientError(
+            f"Blueprint file not found: {target}. Run `prompt-cases --list-templates` to see bundled template paths.",
+            code="blueprint_not_found",
+            context={"target": target},
+        )
     else:
         with common.make_client(args) as client:
             server_cfg = client.config()

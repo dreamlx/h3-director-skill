@@ -65,7 +65,7 @@ cases:
         5-10s: Sudden decisive weight shift and sweeping forward motion as the camera tracks smoothly into a tighter frame, capturing full physical momentum and kinetic tension without cuts.
         10-15s: Motion stops abruptly; dust and fabric settle as the camera holds on the quiet aftermath and steady breathing.
         Audio: low room tone, rising cloth friction and breath, one crisp physical impact, fading back into quiet ambience. No music, no on-screen text.
-    template_file: "agent_kit/templates/single_shot_15s_climax.yaml"
+    template_file: "skills/h3-director/templates/single_shot_15s_climax.yaml"
 
   - id: three_shot_mini_drama
     title: "3 镜微短剧（建置 → 冲突推进 → 留白收尾）"
@@ -138,7 +138,7 @@ cases:
 
         non_diegetic_music:
         No background music.
-    template_file: "agent_kit/templates/three_shot_mini_drama.yaml"
+    template_file: "skills/h3-director/templates/three_shot_mini_drama.yaml"
 
   - id: actor_casting_portrait
     title: "演员级质感定妆（冷灰雾底 + 暖橙轮廓逆光）"
@@ -190,7 +190,7 @@ cases:
         warm amber-orange rim light tracing strictly along hair strands, jaw edge, and shoulders from behind-side.
         Fine visible pores, delicate peach fuzz, dry matte-luminous skin texture, zero oily plastic sheen,
         low-contrast 35mm film grain, shallow depth of field, sharp focus on eyes.
-    template_file: "agent_kit/templates/actor_casting_portrait_showcase.yaml"
+    template_file: "skills/h3-director/templates/actor_casting_portrait_showcase.yaml"
 
   - id: single_ref_r2v_camera_move
     title: "单图 r2v 流畅运镜（防 i2v 推拉重影撕裂）"
@@ -241,7 +241,7 @@ cases:
         Standing beside a softly lit tall window in a quiet minimalist studio, matching the subtle cool-gray backdrop and warm side-back rim light.
         Slow steady dolly push-in from medium shot toward a tight close-up over 5 seconds as the subject exhales softly and shifts gaze calmly toward the lens.
         Realistic motion, stable anatomy and perspective parallax. Audio: quiet room tone and faint breath. No music, no on-screen text.
-    template_file: "agent_kit/templates/actor_casting_portrait_showcase.yaml"
+    template_file: "skills/h3-director/templates/actor_casting_portrait_showcase.yaml"
 
   - id: multi_ref_role_split
     title: "多图职责分工（人物 / 场景 / 道具不串位）"
@@ -310,7 +310,7 @@ cases:
 
         non_diegetic_music:
         No background music.
-    template_file: "agent_kit/templates/multi_ref_role_split.yaml"
+    template_file: "skills/h3-director/templates/multi_ref_role_split.yaml"
 
   - id: local_edit_protect_base
     title: "局部改图保护法（锁主图 · 单目标精准修改）"
@@ -414,7 +414,7 @@ cases:
         Smoothly transition from the opening frame to the ending frame with a locked camera.
         She gently sets the ceramic cup down on the wooden counter, exhales softly, and raises her gaze steadily toward the window as light dust drifts quietly in the sunbeam.
         Audio: faint ceramic clink, quiet indoor ambience, soft breath. No music, no on-screen text.
-    template_file: "agent_kit/templates/native_fl2va_transition.yaml"
+    template_file: "skills/h3-director/templates/native_fl2va_transition.yaml"
 
   - id: hk_noir_dialogue_subtext
     title: "港岛雨夜潜台词（克制对白 + 冷暖光源对撞）"
@@ -479,4 +479,4 @@ cases:
 
         non_diegetic_music:
         No background music.
-    template_file: "agent_kit/templates/hk_noir_60s.yaml"
+    template_file: "skills/h3-director/templates/hk_noir_60s.yaml"

@@ -1,4 +1,4 @@
-# High-Frequency CLI Recipes (`v0.9.5`)
+# High-Frequency CLI Recipes
 
 Copy-ready primitive sequences for AI Agents (Codex / Claude Code / Hermes / Antigravity). The CLI stays strictly Unix-composable: state mutations (`patch-shot`, `asset select-run`) are separate from paid executions (`shot-gen`, `assets-gen`, `asset edit`). Chain them explicitly so every intermediate error (`409`, `429`, `unknown_submit`) stops cleanly without blind retries.
 

@@ -284,7 +284,20 @@ def cmd_export(args: argparse.Namespace) -> int:
                 {"asset_id": amb_id, "volume_db": ambience_volume_db}
             ]
         exp = client.export_reel(args.project, export_payload)
-        out_mp4 = Path(args.out) if args.out else (common._project_work_dir(args, args.project) / "exports" / f"{exp['id']}.mp4")
+        if args.out:
+            raw_out = str(args.out)
+            out_path = Path(raw_out)
+            if (
+                out_path.is_dir()
+                or raw_out.endswith(("/", "\\"))
+                or out_path.suffix.lower() != ".mp4"
+            ):
+                out_path.mkdir(parents=True, exist_ok=True)
+                out_mp4 = out_path / f"{exp['id']}.mp4"
+            else:
+                out_mp4 = out_path
+        else:
+            out_mp4 = common._project_work_dir(args, args.project) / "exports" / f"{exp['id']}.mp4"
         client.download_studio_media(exp["video_url"], out_mp4, verify_video=True)
 
     runs_by_id = {r["id"]: r for r in (proj.get("runs") or [])}

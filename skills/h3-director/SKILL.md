@@ -9,7 +9,7 @@ description: Evidence-driven Director CLI workflow for authoring, auditing, gene
 
 Follow these 4 steps whenever a new user starts from scratch:
 
-1. **Environment & invocation**: Create `.venv` and install `requirements.txt` (`PyYAML`, `httpx`, `Pillow`) using Python 3.10+. In non-interactive agent subshells (Codex / Claude Code), `alias` does **not** persist across commands—invoke `.venv/bin/python <path-to-cli> ...` directly (never bare `python3` after installing into `.venv`).
+1. **Environment & invocation**: Create `.venv` and install `skills/h3-director/requirements.txt` (`PyYAML`, `httpx`, `Pillow`) using Python 3.10+. In non-interactive agent subshells (Codex / Claude Code), `alias` does **not** persist across commands—invoke `.venv/bin/python <path-to-cli> ...` directly (never bare `python3` after installing into `.venv`).
 2. **Doctor & API key**: Run `doctor --json` (standalone `scripts/h3_director.py` defaults `STUDIO_BASE_URL` to `https://studio.ai4all.me`). If `has_studio_api_key` is `false`, ask the user to grab a key from `https://h3.ai4all.me` and export `STUDIO_API_KEY` (never accept keys as CLI flags). Missing local FFmpeg only limits contact sheets, `mix-audio`, and hard burn-in—cloud generation and cloud MP4 export with `mov_text` soft subtitles still work.
 3. **3 plain-language questions before spending money**: (a) story/clip idea & rough length, (b) aspect ratio (`9:16` vertical or `16:9` horizontal), and (c) USD budget cap (**project-level cumulative cap** across video + image; reference: single 5s clip `~$0.13–$0.46`; 3-shot draft reel `~$1.5–$2.5`). Also ask if they have reference photos or their own music file (`--bgm ./song.mp3`)—for single-shot clips `<= 15s`, H3 native `music_en` is already enough.
 4. **Preview & receipt**: After `export`, open the MP4 locally (`open film.mp4` on macOS) and report actual spend from `billing --since $T0`.
@@ -19,8 +19,8 @@ Follow these 4 steps whenever a new user starts from scratch:
 Install dependencies in a clean virtualenv (**Python 3.10+**):
 
 ```bash
-uv venv && uv pip install -r requirements.txt
-# or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+uv venv && uv pip install -r skills/h3-director/requirements.txt
+# or: python3 -m venv .venv && .venv/bin/pip install -r skills/h3-director/requirements.txt
 ```
 
 Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Always run with `.venv/bin/python` (path shown from repo root; if `cd`ed into `skills/h3-director/`, omit the `skills/h3-director/` prefix):

@@ -2,7 +2,7 @@
 
 Standalone, evidence-driven Agent Skill CLI for directing multi-shot MiniMax-H3 videos on [ai4all Studio](https://studio.ai4all.me) (`https://h3.ai4all.me`).
 
-> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.10.9`
+> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.10.10`
 
 ---
 
@@ -40,20 +40,28 @@ ln -sfn "$PWD/h3-director-skill/skills/h3-director" ~/.gemini/skills/h3-director
 
 ## Quick Start
 
+Run commands from the **cloned repository root** (`h3-director-skill/`). If you `cd` into `skills/h3-director/`, omit the `skills/h3-director/` prefix.
+
 ```bash
-# Optional: standalone entrypoint defaults STUDIO_BASE_URL to https://studio.ai4all.me
+# 1. Create a virtualenv and install dependencies (Python 3.10+)
+python3 -m venv .venv && .venv/bin/pip install -r skills/h3-director/requirements.txt
+# or with uv: uv venv && uv pip install -r skills/h3-director/requirements.txt
+
+# 2. Optional: standalone entrypoint defaults STUDIO_BASE_URL to https://studio.ai4all.me
 export STUDIO_API_KEY="sk-..."   # Never pass plaintext keys on the command line
 
 # Recommended for non-interactive agent shells (Codex / Claude Code):
 # shell aliases do not persist across subshell calls; invoke the venv Python directly.
 .venv/bin/python skills/h3-director/scripts/h3_director.py --help
 
-# $0 offline checks (no API calls required)
+# 3. $0 offline checks (no API key or network required)
+.venv/bin/python skills/h3-director/scripts/h3_director.py prompt-cases "15s 单镜" --limit 2 --json
+.venv/bin/python skills/h3-director/scripts/h3_director.py prompt-cases --list-templates
 .venv/bin/python skills/h3-director/scripts/h3_director.py lexicon "压抑 难过" --json
 .venv/bin/python skills/h3-director/scripts/h3_director.py framing-catalog --json
 .venv/bin/python skills/h3-director/scripts/h3_director.py audit-plan skills/h3-director/templates/hk_noir_60s.yaml --offline --json
 
-# Connectivity & capability check
+# 4. Connectivity & capability check
 .venv/bin/python skills/h3-director/scripts/h3_director.py doctor --json
 ```
 
