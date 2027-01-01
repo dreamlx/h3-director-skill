@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -318,17 +319,48 @@ def cmd_lexicon(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_template_path_for_cwd(raw_tpl: str) -> str:
+    raw = str(raw_tpl or "").strip()
+    if not raw:
+        return raw
+    if Path(raw).is_file():
+        return raw
+    fname = Path(raw).name
+    plan_file = Path(__file__).resolve()
+    candidates = [
+        plan_file.parents[3] / "templates" / fname if len(plan_file.parents) > 3 else None,
+        plan_file.parents[1] / "templates" / fname if len(plan_file.parents) > 1 else None,
+    ]
+    cwd_resolved = Path.cwd().resolve()
+    for cand in candidates:
+        if cand is not None and cand.is_file():
+            resolved = cand.resolve()
+            try:
+                return str(resolved.relative_to(cwd_resolved))
+            except ValueError:
+                return str(resolved)
+    return raw
+
+
 def cmd_prompt_cases(args: argparse.Namespace) -> int:
     from studio_shared.prompt_cases import query_golden_prompt_cases
 
-    res = query_golden_prompt_cases(
-        query=args.query or "",
-        genre=args.genre,
-        mode=args.mode,
-        task_type=args.task,
-        case_id=args.id,
-        limit=args.limit,
+    res = copy.deepcopy(
+        query_golden_prompt_cases(
+            query=args.query or "",
+            genre=args.genre,
+            mode=args.mode,
+            task_type=args.task,
+            case_id=args.id,
+            limit=args.limit,
+        )
     )
+    res["available_templates"] = [
+        _resolve_template_path_for_cwd(tpl) for tpl in (res.get("available_templates") or [])
+    ]
+    for c in res.get("cases") or []:
+        if isinstance(c, dict) and c.get("template_file"):
+            c["template_file"] = _resolve_template_path_for_cwd(c["template_file"])
     if args.list_templates:
         payload = {
             "version": res["version"],

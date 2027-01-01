@@ -512,7 +512,12 @@ def register_subcommands(sub: Any, parent: argparse.ArgumentParser) -> None:
     ex = sub.add_parser("export", parents=[parent], help="Export reel MP4, optional UTF-8 SRT, and optional CJK subtitle burn-in.")
     ex.add_argument("project")
     ex.add_argument("--draft", action="store_true")
-    ex.add_argument("--out", default=None)
+    ex.add_argument(
+        "--out",
+        default=None,
+        metavar="FILE_OR_DIR",
+        help="Output .mp4 file path or directory (when a directory is given, saves <dir>/<export_id>.mp4).",
+    )
     ex.add_argument("--srt", default=None)
     ex.add_argument("--soft-subtitles", action="store_true", help="Mux UTF-8 SRT as MP4 mov_text soft subtitles (zero FFmpeg filter dependency).")
     ex.add_argument("--burn-subtitles", action="store_true")

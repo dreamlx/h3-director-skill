@@ -21,6 +21,11 @@ from studio_shared.video_states import (
 )
 
 TERMINAL_RUN_STATES = VIDEO_WAIT_STOP_STATUSES
+
+
+def cli_prog_name() -> str:
+    """Return the active CLI entrypoint name for actionable next-step hints."""
+    return "h3_director.py" if Path(sys.argv[0]).name == "h3_director.py" else "studio"
 INFLIGHT_RUN_STATES = frozenset(VIDEO_INFLIGHT_STATUSES)
 RECOVERY_RUN_STATES = frozenset(VIDEO_RECOVERY_STATUSES)
 TERMINAL_IMAGE_JOB_STATES = frozenset({"succeeded", "partial", "failed", "download_failed", "unknown_submit"})

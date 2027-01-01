@@ -776,7 +776,7 @@ def cmd_image_job(args: argparse.Namespace) -> int:
                     except StudioClientError as exc:
                         if exc.status_code == 404 or exc.code == "not_found":
                             next_step = (
-                                "Run `studio status PROJECT --json` to list known image jobs "
+                                f"Run `{common.cli_prog_name()} status PROJECT --json` to list known image jobs "
                                 "for a project, or verify the idempotency key."
                             )
                             raise StudioClientError(

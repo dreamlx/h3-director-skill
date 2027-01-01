@@ -2,7 +2,7 @@
 
 Standalone, evidence-driven Agent Skill CLI for directing multi-shot MiniMax-H3 videos on [ai4all Studio](https://studio.ai4all.me) (`https://h3.ai4all.me`).
 
-> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.10.11`
+> **License**: MIT · **Source package**: `dreamlx/h3-director-skill` · **Bundled Studio CLI version**: `v0.10.12`
 
 ---
 
@@ -40,7 +40,7 @@ ln -sfn "$PWD/h3-director-skill/skills/h3-director" ~/.gemini/skills/h3-director
 
 ## Quick Start
 
-Run commands from the **cloned repository root** (`h3-director-skill/`). If you `cd` into `skills/h3-director/`, omit the `skills/h3-director/` prefix.
+Run commands from the **cloned repository root** (`h3-director-skill/`). If you `cd` into `skills/h3-director/`, use `../../.venv/bin/python scripts/h3_director.py ...` (and omit the `skills/h3-director/` prefix).
 
 ```bash
 # 1. Create a virtualenv and install dependencies (Python 3.10+)
