@@ -13,6 +13,23 @@ from .pricing import DEFAULT_PROFILES_DIR
 _REQUIRED_STR_FIELDS = ("id", "title", "genre", "task_type", "mode", "tier_hint", "director_method", "original_intent", "why_it_works")
 _REQUIRED_LIST_FIELDS = ("keywords", "must_preserve", "asset_roles", "director_additions", "when_not_to_use")
 _REQUIRED_REQUEST_FIELDS = ("model", "mode", "prompt")
+_REQUIRED_STARTER_STR_FIELDS = (
+    "badge_zh",
+    "badge_en",
+    "title_zh",
+    "title_en",
+    "summary_zh",
+    "summary_en",
+    "why_short_zh",
+    "why_short_en",
+    "sample_story_zh",
+    "sample_story_en",
+    "cover_image",
+    "recommended_style",
+    "recommended_ratio",
+)
+_ALLOWED_STARTER_RATIOS = frozenset({"9:16", "16:9", "21:9", "1:1", "3:4", "4:3"})
+_ALLOWED_COVER_EXTS = (".webp", ".png", ".jpg")
 
 
 def _resolve_profiles_dir(profiles_dir: Path | None = None) -> str:
@@ -40,6 +57,33 @@ def _validate_case(case: Any, idx: int, path: Path) -> dict[str, Any]:
         if not isinstance(val, str) or not val.strip():
             raise RuntimeError(
                 f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: missing 'final_device_request.{field}'"
+            )
+    if "starter" in case and case["starter"] is not None:
+        starter = case["starter"]
+        if not isinstance(starter, dict):
+            raise RuntimeError(
+                f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: 'starter' must be mapping"
+            )
+        for field in _REQUIRED_STARTER_STR_FIELDS:
+            val = starter.get(field)
+            if not isinstance(val, str) or not val.strip():
+                raise RuntimeError(
+                    f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: missing 'starter.{field}'"
+                )
+        cover = starter["cover_image"].strip()
+        if not cover.startswith("/cases/") or not cover.lower().endswith(_ALLOWED_COVER_EXTS) or ".." in cover:
+            raise RuntimeError(
+                f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: invalid 'starter.cover_image' ({cover})"
+            )
+        ratio = starter["recommended_ratio"].strip()
+        if ratio not in _ALLOWED_STARTER_RATIOS:
+            raise RuntimeError(
+                f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: invalid 'starter.recommended_ratio' ({ratio})"
+            )
+        shots = starter.get("recommended_shots")
+        if isinstance(shots, bool) or not isinstance(shots, int) or not (1 <= shots <= 16):
+            raise RuntimeError(
+                f"Invalid golden_prompt_cases.yaml entry #{idx} at {path}: 'starter.recommended_shots' must be int 1..16"
             )
     return case
 
@@ -94,6 +138,7 @@ def query_golden_prompt_cases(
     limit: int = 2,
     profiles_dir: Path | None = None,
     *,
+    starter_only: bool = False,
     corpus: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Offline $0 retrieval of 1..5 golden prompt breakdown cases (default 2 to avoid context stuffing)."""
@@ -103,6 +148,8 @@ def query_golden_prompt_cases(
     fallback = str(data.get("fallback_guidance") or "").strip()
 
     filtered = all_cases
+    if starter_only:
+        filtered = [c for c in filtered if isinstance(c.get("starter"), dict)]
     if (case_id or "").strip():
         target_id = str(case_id).strip().lower()
         filtered = [c for c in filtered if str(c.get("id") or "").strip().lower() == target_id]

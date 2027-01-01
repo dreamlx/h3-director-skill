@@ -359,8 +359,10 @@ def cmd_prompt_cases(args: argparse.Namespace) -> int:
         _resolve_template_path_for_cwd(tpl) for tpl in (res.get("available_templates") or [])
     ]
     for c in res.get("cases") or []:
-        if isinstance(c, dict) and c.get("template_file"):
-            c["template_file"] = _resolve_template_path_for_cwd(c["template_file"])
+        if isinstance(c, dict):
+            c.pop("starter", None)
+            if c.get("template_file"):
+                c["template_file"] = _resolve_template_path_for_cwd(c["template_file"])
     if args.list_templates:
         payload = {
             "version": res["version"],

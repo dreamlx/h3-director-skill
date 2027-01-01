@@ -66,6 +66,21 @@ cases:
         10-15s: Motion stops abruptly; dust and fabric settle as the camera holds on the quiet aftermath and steady breathing.
         Audio: low room tone, rising cloth friction and breath, one crisp physical impact, fading back into quiet ambience. No music, no on-screen text.
     template_file: "skills/h3-director/templates/single_shot_15s_climax.yaml"
+    starter:
+      badge_zh: "1 镜 · 情绪爆发"
+      badge_en: "1 Shot · Climax"
+      title_zh: "15s 单镜爆发"
+      title_en: "15s Single-Take Climax"
+      summary_zh: "一镜到底：克制蓄势 → 突然转折 → 静止余波"
+      summary_en: "Continuous take: quiet buildup → breaking point → stillness"
+      why_short_zh: "用三段时间节拍约束长镜动作，避免模型中段失速。"
+      why_short_en: "Three timed beats keep long takes moving with physical tension."
+      cover_image: "/cases/single_shot_15s_climax.webp"
+      recommended_style: "modern_cn_urban"
+      recommended_ratio: "9:16"
+      recommended_shots: 1
+      sample_story_zh: "暮色笼罩的现代工作室，一道斜射天光里漂浮着细小尘埃。陈默独自站在会议桌前，呼吸压得很低，视线死死盯着桌上的封存信封。沉默五秒后，他猛地抬头逼近半步，抬手把信封重重按在桌面，胸口剧烈起伏。最后几秒动作彻底静止，只剩急促喘息与窗外微弱的城市低鸣。"
+      sample_story_en: "Inside a dim modern studio at dusk, dust motes drift through a sharp shaft of twilight. Daniel stands motionless beside a conference table, breath held low, staring at a sealed envelope. After five tense seconds he steps forward abruptly, presses the envelope firmly against the wood, and exhales hard. The final seconds settle into complete stillness."
 
   - id: three_shot_mini_drama
     title: "3 镜微短剧（建置 → 冲突推进 → 留白收尾）"
@@ -139,6 +154,21 @@ cases:
         non_diegetic_music:
         No background music.
     template_file: "skills/h3-director/templates/three_shot_mini_drama.yaml"
+    starter:
+      badge_zh: "3 镜 · 都市短剧"
+      badge_en: "3 Shots · Urban Drama"
+      title_zh: "3 镜微短剧冲突"
+      title_en: "3-Shot Mini Drama"
+      summary_zh: "建置 → 对白特写 → 留白收尾，可直接出片"
+      summary_en: "Setup → dialogue close-up → quiet beat, ready to shoot"
+      why_short_zh: "景别拉开并锁定左右站位，每镜只放一个动作与一句短台词。"
+      why_short_en: "Distinct shot scales and locked screen sides keep exchanges clear."
+      cover_image: "/cases/three_shot_mini_drama.webp"
+      recommended_style: "modern_cn_urban"
+      recommended_ratio: "9:16"
+      recommended_shots: 3
+      sample_story_zh: "雨夜街角便利店窗边，暖黄灯光与窗外湿冷街面隔着玻璃。林澈（左，深灰大衣）和苏晚（右，浅卡其风衣）各握一杯热咖啡面对面坐着，沉默几秒。林澈压低声音说：「这次你先决定。」苏晚微微一愣，指尖收紧纸杯，抬头直视他，却没有立刻开口。第三镜切到两人之间桌上没拆开的旧收据，窗外雨痕缓缓滑落。"
+      sample_story_en: "Rain streaks the window of a warm corner convenience store at night. Marcus (screen-left, dark wool coat) and Claire (screen-right, beige trench coat) sit facing each other holding paper coffee cups. Marcus says quietly, \"You decide this time.\" Claire pauses, fingers tightening around her cup, holding his gaze without replying. The final shot lingers on an unopened receipt between them as rain slides down the glass."
 
   - id: actor_casting_portrait
     title: "演员级质感定妆（冷灰雾底 + 暖橙轮廓逆光）"
@@ -311,6 +341,21 @@ cases:
         non_diegetic_music:
         No background music.
     template_file: "skills/h3-director/templates/multi_ref_role_split.yaml"
+    starter:
+      badge_zh: "2 镜 · 清透日常"
+      badge_en: "2 Shots · Editorial"
+      title_zh: "人物·场景·道具分层"
+      title_en: "Role-Split Staging"
+      summary_zh: "日韩日光质感，角色与关键道具关系一眼清晰"
+      summary_en: "Sunlit editorial framing isolating character, space, and prop"
+      why_short_zh: "把角色、空间、道具职责拆开描述，后续多图定妆极少串位。"
+      why_short_en: "Separating character, room, and prop roles prevents reference bleed."
+      cover_image: "/cases/multi_ref_role_split.webp"
+      recommended_style: "kr_jp_editorial"
+      recommended_ratio: "16:9"
+      recommended_shots: 2
+      sample_story_zh: "晴朗午后的海边白色木屋咖啡馆，大窗外是微闪的蔚蓝海面。穿亚麻衬衫的陆远站在原木方桌旁，桌上一杯陶瓷咖啡和玻璃水杯泛着清透日光。他双手轻轻举起一只旧黄铜怀表，对着窗边阳光端详表盘刻度。第二镜切近他指尖轻合表盖的瞬间，嘴角浮现一丝释然的浅笑。"
+      sample_story_en: "On a bright afternoon inside a white coastal loft café overlooking the sea, Evan wears a light linen shirt beside a minimalist oak table with a ceramic cup and glass of water. He lifts an antique brass pocket watch up toward the window light, studying the dial. The second shot moves closer as his fingers gently snap the watch lid shut with a quiet, relieved smile."
 
   - id: local_edit_protect_base
     title: "局部改图保护法（锁主图 · 单目标精准修改）"
@@ -480,3 +525,18 @@ cases:
         non_diegetic_music:
         No background music.
     template_file: "skills/h3-director/templates/hk_noir_60s.yaml"
+    starter:
+      badge_zh: "2 镜 · 港风悬疑"
+      badge_en: "2 Shots · HK Noir"
+      title_zh: "港岛雨夜潜台词"
+      title_en: "Rainy Noir Subtext"
+      summary_zh: "青绿霓虹对撞琥珀台灯，克制短台词拉满张力"
+      summary_en: "Teal neon vs amber lamp contrast with restrained dialogue"
+      why_short_zh: "用冷暖光源与放物微动作替代抽象“有氛围”，稳出电影感。"
+      why_short_en: "Concrete lighting contrast and prop beats beat vague mood words."
+      cover_image: "/cases/hk_noir_dialogue_subtext.webp"
+      recommended_style: "hk_cinema_noir"
+      recommended_ratio: "16:9"
+      recommended_shots: 2
+      sample_story_zh: "深夜暴雨打在老钟表铺的玻璃橱窗上，窗外是青绿色霓虹倒影，室内工作台上一盏黄铜台灯晕出暖琥珀光。穿湿润风衣的周衡站在窗边，指间夹着未点的烟，目光落向满墙静止的旧钟。他缓缓抬眼看向窗外，低声说：「表还是停着的。」随后画面停留在台灯下那只静默的机械怀表与雨夜玻璃光斑上。"
+      sample_story_en: "Late-night rain lashes the glass storefront of an old watch shop, contrasting emerald-cyan neon outside with a warm amber desk lamp pool inside. Detective Chow stands in a damp trench coat beside the window, eyes resting on the silent rows of vintage clocks. Raising his gaze slowly toward the rain-streaked glass, he murmurs, \"The watch is still stopped.\" Hold on the quiet mechanical timepiece under the amber lamp."
