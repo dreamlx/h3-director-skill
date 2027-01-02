@@ -23,7 +23,7 @@ uv venv && uv pip install -r requirements.txt
 # or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
-Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. Always run with `.venv/bin/python` (path shown from repo root; if `cd`ed into `skills/h3-director/`, omit the `skills/h3-director/` prefix):
+Offline commands require **no `STUDIO_API_KEY`, no network, and $0**. The examples use the repository root's `.venv/bin/python`. In the standalone Skill repository, if you run from `skills/h3-director/`, use `../../.venv/bin/python scripts/h3_director.py ...` and resolve files such as `templates/hk_noir_60s.yaml` from that directory.
 
 ```bash
 CLI=".venv/bin/python agent_kit/studio_cli.py"

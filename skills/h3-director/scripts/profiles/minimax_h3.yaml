@@ -33,6 +33,7 @@ project_policy:
   soft_warn_en_words_per_sec: 2.5
   max_en_words_per_sec: 2.8
   r2v_anti_flash_prefix: "Single continuous shot starting immediately from frame 1 with the characters already in frame; NO establishing shot, NO scene cut, NO empty room intro."
+  r2v_env_anti_flash_prefix: "Single continuous shot starting immediately from frame 1 inside the described scene; NO scene cut, NO sudden title card."
   # per_image below is the /v2/video_generation input_images reference surcharge (CNY/7.0,
   # verified exact against gateway billing logs) — NOT the standalone MiniMax-H3-Image
   # /v1/images/generations unit price (~$0.083/img at 1344x768).
