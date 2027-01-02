@@ -281,6 +281,51 @@ def cmd_compile_preview(args: argparse.Namespace) -> int:
         return 0
 
 
+def _retake_plan_lines(plan: dict[str, Any]) -> list[str]:
+    lines = ["改拍计划与影响确认（整镜重做）"]
+    for beat in plan.get("beats", []):
+        lines.append(
+            f"Beat {beat.get('beat_id')} {beat.get('target_window_sec')}s "
+            f"[{beat.get('change')}] {beat.get('summary_zh') or beat.get('action_en')}"
+        )
+    for conflict in plan.get("time_conflicts", []):
+        level = "BLOCKING" if conflict.get("blocking") else "WARNING"
+        lines.append(f"[{level}] {conflict['code']} {conflict['message_zh']}")
+    for option in plan.get("resolutions", []):
+        manual = "手动 " if option["manual_required"] else ""
+        lines.append(f"{option['id']} {option['label_zh']} ({manual}{option['paid_generations']} 次付费生成)")
+    for material in plan.get("materials", []):
+        digest = (material.get("media_digest") or "-").removeprefix("sha256:")[:12]
+        lines.append(
+            f"{material.get('device_slot') or '-'} {material.get('subject_tag') or ''} "
+            f"{material['asset_id']} [{material['diff_status']}] role={material.get('role')} digest={digest} "
+            f"source={material.get('source_trim_sec')} target={material.get('target_active_window_sec')} "
+            f"cut={material.get('final_cut_window_sec')}"
+        )
+    for warning in plan.get("warnings", []):
+        lines.append(f"[{warning['severity'].upper()}] {warning['code']} {warning['message_zh']}")
+        if warning.get("slot_mapping_diff"):
+            lines.append(f"  {warning['slot_mapping_diff']}")
+    for tier in ("guaranteed", "best_effort", "unsupported"):
+        lines.append(f"{tier}:")
+        for item in plan["guarantees"][tier]:
+            lines.append(f"  {item['label_zh']} — {item['detail_zh']}")
+    impact = plan["impact_and_cost"]
+    lines.append(
+        f"redo_scope={impact['redo_scope']} estimated_cost_usd={impact.get('estimated_cost_usd')} "
+        f"prehold_cost_usd={impact.get('prehold_cost_usd')} "
+        f"{impact.get('model', '')} {impact.get('resolution', '')}"
+    )
+    if impact.get("estimated_cost_range_usd") is not None:
+        lines.append(f"estimated_cost_range_usd={impact['estimated_cost_range_usd']}")
+    for stale in impact.get("downstream_stale_warnings", []):
+        lines.append(
+            f"下游 #{stale['shot_index']} {stale['shot_id']} {stale['title_zh']} "
+            f"{stale['ref_field']}={stale['asset_id']} {stale['reason_zh']}"
+        )
+    return lines
+
+
 def cmd_revise_shot(args: argparse.Namespace) -> int:
     with common.make_client(args) as client:
         proj = client.get_project(args.project)
@@ -299,6 +344,8 @@ def cmd_revise_shot(args: argparse.Namespace) -> int:
         f"Revise shot #{shot['shot_index']} [{status}]: {res.get('change_summary_zh')}",
         f"Proposed fields={sorted(proposed.keys())} duration={proposed.get('duration', shot.get('duration'))}s camera={proposed.get('camera_zh', shot.get('camera_zh'))}",
     ]
+    if not args.json and res.get("retake_plan"):
+        lines.extend(_retake_plan_lines(res["retake_plan"]))
     common._emit(res, as_json=args.json, text="\n".join(lines))
     return 0
 
